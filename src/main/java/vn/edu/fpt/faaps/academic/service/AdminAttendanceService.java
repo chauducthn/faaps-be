@@ -273,6 +273,20 @@ public class AdminAttendanceService {
                 error = "Absent sessions cannot be more than total sessions.";
             } else if (seen.contains(key)) {
                 error = "Duplicate row for this student, semester and course.";
+            } else {
+                String studentId = findSingleId("SELECT user_id FROM students WHERE UPPER(student_code) = ?",
+                        studentCode.toUpperCase(Locale.ROOT));
+                String semesterId = findSingleId("SELECT id FROM semesters WHERE UPPER(code) = ?",
+                        semesterCode.toUpperCase(Locale.ROOT));
+                String courseId = findSingleId("SELECT id FROM courses WHERE UPPER(code) = ?",
+                        courseCode.toUpperCase(Locale.ROOT));
+                if (studentId == null) {
+                    error = "Student not found: " + studentCode;
+                } else if (semesterId == null) {
+                    error = "Semester not found: " + semesterCode;
+                } else if (courseId == null) {
+                    error = "Course not found: " + courseCode;
+                }
             }
             seen.add(key);
 
@@ -443,9 +457,9 @@ public class AdminAttendanceService {
         String semesterId = findSingleId("SELECT id FROM semesters WHERE UPPER(code) = ?",
                 row.semesterCode().strip().toUpperCase(Locale.ROOT));
 
-        if (studentId == null) studentId = row.studentCode().strip().toUpperCase(Locale.ROOT);
-        if (courseId == null) courseId = row.courseCode().strip().toUpperCase(Locale.ROOT);
-        if (semesterId == null) semesterId = row.semesterCode().strip().toUpperCase(Locale.ROOT);
+        if (studentId == null || courseId == null || semesterId == null) {
+            throw new IllegalArgumentException("Invalid attendance row: student, course, or semester does not exist.");
+        }
 
         BigDecimal newAbsentRate = BigDecimal.valueOf(row.absentSessions() * 100.0 / row.totalSessions())
                 .setScale(2, RoundingMode.HALF_UP);

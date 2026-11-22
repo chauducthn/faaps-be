@@ -223,6 +223,10 @@ public class AppointmentService {
     }
 
     public List<AdvisorAppointmentDto> getAdvisorAppointments(UUID advisorId, String fromStr, String toStr) {
+        return getAdvisorAppointments(advisorId, fromStr, toStr, null);
+    }
+
+    public List<AdvisorAppointmentDto> getAdvisorAppointments(UUID advisorId, String fromStr, String toStr, String status) {
         LocalDateTime from = fromStr != null && !fromStr.isBlank()
                 ? parseRangeBoundary(fromStr, false) : LocalDateTime.now().minusDays(30);
         LocalDateTime to = toStr != null && !toStr.isBlank()
@@ -230,7 +234,12 @@ public class AppointmentService {
         if (to.isBefore(from)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The 'to' date must not be before 'from'");
         }
-        return reads.advisorAppointments(advisorId, from, to);
+        List<AdvisorAppointmentDto> items = reads.advisorAppointments(advisorId, from, to);
+        if (status == null || status.isBlank() || "ALL".equalsIgnoreCase(status.strip())) {
+            return items;
+        }
+        String target = status.strip().toUpperCase(Locale.ROOT);
+        return items.stream().filter(a -> a.status() != null && a.status().equalsIgnoreCase(target)).toList();
     }
 
     public List<BookedAppointmentDto> getStudentAppointments(UUID studentId) {

@@ -471,7 +471,7 @@ class ApiReportFixesAndAttendanceTest {
     }
 
     @Test
-    void testForgotResetAndChangePasswordFlows() {
+    void testForgotResetAndChangePasswordFlows() throws Exception {
         AuthPasswordService passwordService = new AuthPasswordService(jdbc);
         UUID userId = UUID.randomUUID();
         jdbc.update("""
@@ -494,6 +494,20 @@ class ApiReportFixesAndAttendanceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> passwordService.changePassword(userId, "WrongCurrent123", "ChangedPass456"));
         passwordService.changePassword(userId, "NewPass123", "ChangedPass456");
+
+        // N1: Verify resetToken is @JsonIgnore (never serialized in HTTP JSON) and stored as SHA-256 hash in DB
+        String storedTokenInDb = jdbc.queryForObject(
+                "SELECT token FROM password_reset_tokens WHERE user_id = ? LIMIT 1",
+                String.class, userId.toString());
+        org.junit.jupiter.api.Assertions.assertNotEquals(forgot.resetToken(), storedTokenInDb);
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(forgot);
+        assertFalse(json.contains(forgot.resetToken()), "HTTP JSON response must never contain resetToken");
+
+        // N1: Rate limit triggers after 3 requests for the same email within 15 minutes
+        passwordService.forgotPassword("student.demo@fpt.edu.vn", "127.0.0.1");
+        passwordService.forgotPassword("student.demo@fpt.edu.vn", "127.0.0.1");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> passwordService.forgotPassword("student.demo@fpt.edu.vn", "127.0.0.1"));
     }
 
     @Test
@@ -561,5 +575,133 @@ class ApiReportFixesAndAttendanceTest {
                 "SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ?", Integer.class, studentId.toString());
         assertEquals(2, notifCountAfterIncrease, "Increased % absent over total sessions must trigger OnChanged notification");
         assertEquals(3, attendance.listImports().size());
+
+        // N2: Preview rejects unknown student, semester, or course codes instead of writing garbage IDs
+        String csvInvalid = """
+                Student ID,Semester,Course code,Total sessions,Absent sessions
+                ZZNOBODY1,FA25,PRF192,20,2
+                SE173012,BADSEM,PRF192,20,2
+                SE173012,FA25,NOPE999,20,2
+                """;
+        MockMultipartFile fileInvalid = new MockMultipartFile(
+                "file", "att_invalid.csv", "text/csv", csvInvalid.getBytes(StandardCharsets.UTF_8));
+        AttendanceImportPreview previewInvalid = attendance.previewImport(fileInvalid);
+        assertEquals(0, previewInvalid.validRows());
+        assertEquals(3, previewInvalid.errorRows());
+        assertTrue(previewInvalid.rows().get(0).error().contains("Student not found"));
+        assertTrue(previewInvalid.rows().get(1).error().contains("Semester not found"));
+        assertTrue(previewInvalid.rows().get(2).error().contains("Course not found"));
+        assertThrows(IllegalArgumentException.class,
+                () -> attendance.confirmImport(UUID.fromString(previewInvalid.importId())));
+    }
+
+    @Test
+    void testAdvisorBacklogEndpointsAtRiskLookupReportsAndGraduationCheck() {
+        jdbc.execute("""
+                CREATE TABLE student_advisor_assignments (
+                    id VARCHAR(36) PRIMARY KEY,
+                    student_id VARCHAR(36) NOT NULL,
+                    advisor_id VARCHAR(36) NOT NULL,
+                    group_name VARCHAR(100),
+                    assigned_date DATE,
+                    end_date DATE,
+                    is_primary BOOLEAN DEFAULT TRUE,
+                    status VARCHAR(20) DEFAULT 'ACTIVE'
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE advising_requests (
+                    id VARCHAR(36) PRIMARY KEY,
+                    student_id VARCHAR(36) NOT NULL,
+                    advisor_id VARCHAR(36),
+                    study_plan_id VARCHAR(36),
+                    title VARCHAR(255) NOT NULL,
+                    description TEXT,
+                    request_type VARCHAR(30) DEFAULT 'ACADEMIC_GUIDANCE',
+                    status VARCHAR(20) DEFAULT 'PENDING',
+                    resolution_summary TEXT,
+                    resolved_at TIMESTAMP,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        jdbc.execute("""
+                CREATE TABLE advising_messages (
+                    id VARCHAR(36) PRIMARY KEY,
+                    advising_request_id VARCHAR(36) NOT NULL,
+                    sender_user_id VARCHAR(36) NOT NULL,
+                    content TEXT NOT NULL,
+                    is_internal BOOLEAN DEFAULT FALSE,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+
+        UUID advisorId = UUID.randomUUID();
+        UUID studentId = UUID.randomUUID();
+        UUID majorId = UUID.randomUUID();
+        UUID cvId = UUID.randomUUID();
+        UUID catId = UUID.randomUUID();
+        UUID courseId = UUID.randomUUID();
+        UUID semId = UUID.randomUUID();
+        String studentRole = UUID.randomUUID().toString();
+
+        jdbc.update("INSERT INTO roles VALUES (?, 'STUDENT')", studentRole);
+        jdbc.update("INSERT INTO users (id, email, full_name, status) VALUES (?, 'advisor@fpt.edu.vn', 'Advisor One', 'ACTIVE')",
+                advisorId.toString());
+        jdbc.update("INSERT INTO users (id, role_id, email, full_name, status) VALUES (?, ?, 'student.risk@fpt.edu.vn', 'At Risk Student', 'ACTIVE')",
+                studentId.toString(), studentRole);
+        jdbc.update("INSERT INTO majors (id, code, name, total_credits, duration_years, status) VALUES (?, 'SE', 'Software Engineering', 144, 4.0, 'ACTIVE')",
+                majorId.toString());
+        jdbc.update("INSERT INTO curriculum_versions (id, major_id, version, name, status) VALUES (?, ?, 'K19', 'SE K19', 'ACTIVE')",
+                cvId.toString(), majorId.toString());
+        jdbc.update("INSERT INTO course_categories (id, code, name) VALUES (?, 'CORE', 'Core')", catId.toString());
+        jdbc.update("INSERT INTO courses (id, code, name, credits, category_id, status) VALUES (?, 'PRF192', 'Programming Fundamentals', 3, ?, 'ACTIVE')",
+                courseId.toString(), catId.toString());
+        jdbc.update("INSERT INTO curriculum_courses (id, curriculum_version_id, course_id, semester_number, is_mandatory) VALUES (?, ?, ?, 1, TRUE)",
+                UUID.randomUUID().toString(), cvId.toString(), courseId.toString());
+        jdbc.update("INSERT INTO semesters (id, code, name, start_date, end_date, is_current) VALUES (?, 'FA26', 'Fall 2026', '2026-09-01', '2026-12-31', TRUE)",
+                semId.toString());
+        jdbc.update("""
+                INSERT INTO students (user_id, student_code, major_id, curriculum_version_id, current_semester, current_gpa, total_credits_earned, academic_status)
+                VALUES (?, 'SE190999', ?, ?, 3, 4.20, 30, 'PROBATION')
+                """, studentId.toString(), majorId.toString(), cvId.toString());
+        jdbc.update("""
+                INSERT INTO student_advisor_assignments (id, student_id, advisor_id, assigned_date, is_primary, status)
+                VALUES (?, ?, ?, CURRENT_DATE, TRUE, 'ACTIVE')
+                """, UUID.randomUUID().toString(), studentId.toString(), advisorId.toString());
+
+        // 1. Academic Lookup (courses + curriculums)
+        var lookup = new vn.edu.fpt.faaps.advising.controller.AdvisorAcademicLookupController(jdbc);
+        assertEquals(1, lookup.getCourses("PRF", "CORE").size());
+        assertEquals("PRF192", lookup.getCourseDetail(courseId).code());
+        assertEquals(1, lookup.getCurriculums().size());
+
+        // 2. At-Risk Students & Counts
+        var atRiskService = new vn.edu.fpt.faaps.advising.service.AdvisorAtRiskService(jdbc);
+        var atRiskResp = atRiskService.list(advisorId, null, null, 0, 100);
+        assertEquals(1, atRiskResp.total());
+        assertEquals("HIGH", atRiskResp.data().get(0).riskLevel());
+        assertTrue(atRiskResp.data().get(0).reasons().contains("LOW_GPA"));
+        assertEquals(1, atRiskService.counts(advisorId).high());
+
+        // 3. Reports & Analytics
+        var authSession = new vn.edu.fpt.faaps.auth.model.AuthSession(advisorId, "Advisor One", "advisor@fpt.edu.vn", "ADVISOR", "ACTIVE");
+        var reportController = new vn.edu.fpt.faaps.advising.controller.AdvisorReportController(jdbc, atRiskService);
+        var overview = reportController.overview(authSession, null, null);
+        assertEquals(1, overview.totalStudents());
+        assertEquals(1, overview.atRiskStudents());
+        assertEquals(1, overview.probationCount());
+        assertEquals(1, reportController.statusDistribution(authSession).get("PROBATION"));
+
+        // 4. Advising Request CANCELLED decision by Advisor
+        String reqId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO advising_requests (id, student_id, advisor_id, title, description, request_type, status)
+                VALUES (?, ?, ?, 'Need help', 'Course selection', 'COURSE_SELECTION', 'PENDING')
+                """, reqId, studentId.toString(), advisorId.toString());
+        var convService = new vn.edu.fpt.faaps.advising.service.AdvisingConversationService(jdbc);
+        var rejected = convService.changeStatus(advisorId, true, UUID.fromString(reqId), "CANCELLED", "Rejected with reason");
+        assertEquals("CANCELLED", rejected.request().status());
+        assertEquals("SE190999", rejected.request().studentCode());
     }
 }

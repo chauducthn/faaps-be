@@ -122,13 +122,15 @@ public class AuthController {
     }
 
     @PostMapping("/forgot-password")
-    public AuthPasswordService.ForgotPasswordResult forgotPassword(
+    public Map<String, Object> forgotPassword(
             @Valid @RequestBody ForgotPasswordRequest body,
             HttpServletRequest request) {
         if (passwordService == null) {
             throw new AuthUnavailableException();
         }
-        return passwordService.forgotPassword(body.email(), request.getRemoteAddr());
+        AuthPasswordService.ForgotPasswordResult result =
+                passwordService.forgotPassword(body.email(), request.getRemoteAddr());
+        return Map.of("success", result.success(), "message", result.message());
     }
 
     @PostMapping("/reset-password")
@@ -158,6 +160,13 @@ public class AuthController {
     public ResponseEntity<ApiError> invalidArgument(IllegalArgumentException exception) {
         return ResponseEntity.badRequest()
                 .body(ApiError.of("INVALID_REQUEST", exception.getMessage()));
+    }
+
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public ResponseEntity<ApiError> responseStatus(org.springframework.web.server.ResponseStatusException exception) {
+        String code = exception.getStatusCode().value() == 429 ? "RATE_LIMITED" : "INVALID_REQUEST";
+        return ResponseEntity.status(exception.getStatusCode())
+                .body(ApiError.of(code, exception.getReason() != null ? exception.getReason() : "Request rejected"));
     }
 
     public record ForgotPasswordRequest(@NotBlank @Email String email) {}
