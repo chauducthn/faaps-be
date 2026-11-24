@@ -455,10 +455,14 @@ class ApiReportFixesAndAttendanceTest {
         // S1: Generate roadmap twice (regenerate) without DuplicateKeyException, using current semester and skipping PASSED course PRF192
         StudentAiService aiService = new StudentAiService(jdbc, null);
         StudyRoadmapDto firstRoadmap = aiService.generateRoadmap(studentId, new GenerateRoadmapDto("On time", 20));
-        StudyRoadmapDto secondRoadmap = aiService.generateRoadmap(studentId, new GenerateRoadmapDto("Fast track", 20));
+        StudyRoadmapDto secondRoadmap = aiService.generateRoadmap(studentId,
+                new GenerateRoadmapDto("Fast track", 20, semCurrent.toString(), "JOB", 8.5));
         assertNotNull(firstRoadmap.id());
         assertNotNull(secondRoadmap.id());
         assertEquals(3, secondRoadmap.totalCredits()); // Only PRO192 (3 credits), PRF192 was skipped!
+        assertTrue(secondRoadmap.summary().contains("Orientation: JOB"));
+        assertTrue(secondRoadmap.summary().contains("Target GPA: 8.50"));
+        assertTrue(secondRoadmap.summary().contains("FA26"));
         assertEquals(semCurrent.toString(),
                 jdbc.queryForObject("SELECT semester_id FROM study_plans WHERE id = ?", String.class, secondRoadmap.id()));
 

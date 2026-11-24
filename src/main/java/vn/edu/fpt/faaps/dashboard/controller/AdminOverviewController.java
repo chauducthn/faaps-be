@@ -83,7 +83,7 @@ public class AdminOverviewController {
             throw new IllegalArgumentException("page or size is invalid");
         }
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)
-                && !List.of("SCHEDULED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW").contains(status)) {
+                && !List.of("PENDING", "ACCEPTED", "REJECTED", "SCHEDULED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW").contains(status)) {
             throw new IllegalArgumentException("status is invalid");
         }
         StringBuilder where = new StringBuilder(" WHERE 1 = 1");

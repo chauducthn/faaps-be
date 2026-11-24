@@ -2,8 +2,10 @@ package vn.edu.fpt.faaps.academic.service;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -14,9 +16,16 @@ import vn.edu.fpt.faaps.user.service.ExpectedGraduation;
 @Service
 public class StudentAcademicService {
     private final JdbcTemplate jdbc;
+    private final AcademicWarningScheduler warningScheduler;
 
     public StudentAcademicService(JdbcTemplate jdbc) {
+        this(jdbc, new AcademicWarningScheduler(jdbc));
+    }
+
+    @Autowired
+    public StudentAcademicService(JdbcTemplate jdbc, AcademicWarningScheduler warningScheduler) {
         this.jdbc = jdbc;
+        this.warningScheduler = warningScheduler;
     }
 
     public Profile profile(UUID studentId) {
@@ -235,6 +244,41 @@ public class StudentAcademicService {
                 rs.getBoolean("is_mandatory"), rs.getString("group_name")), c.id());
     }
 
+    public List<AcademicWarning> warnings(UUID studentId) {
+        try {
+            if (warningScheduler != null) {
+                warningScheduler.syncStudentWarnings(studentId);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            return jdbc.query("""
+                    SELECT w.id, w.student_id, w.semester_id, sem.code AS semester_code, sem.name AS semester_name,
+                           w.warning_type, w.severity, w.description, w.action_required,
+                           w.acknowledged_at, w.resolved_at, w.created_at
+                    FROM academic_warnings w
+                    LEFT JOIN semesters sem ON sem.id = w.semester_id
+                    WHERE w.student_id = ?
+                    ORDER BY w.created_at DESC, w.id DESC
+                    """, (rs, row) -> new AcademicWarning(
+                    rs.getString("id"),
+                    rs.getString("student_id"),
+                    rs.getString("semester_id"),
+                    rs.getString("semester_code"),
+                    rs.getString("semester_name"),
+                    rs.getString("warning_type"),
+                    rs.getString("severity"),
+                    rs.getString("description"),
+                    rs.getString("action_required"),
+                    rs.getTimestamp("acknowledged_at") != null ? rs.getTimestamp("acknowledged_at").toLocalDateTime() : null,
+                    rs.getTimestamp("resolved_at") != null ? rs.getTimestamp("resolved_at").toLocalDateTime() : null,
+                    rs.getTimestamp("created_at") != null ? rs.getTimestamp("created_at").toLocalDateTime() : null
+            ), studentId.toString());
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
     private Course mapCourse(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Course(rs.getString("id"), rs.getString("code"), rs.getString("name"),
                 rs.getInt("credits"), rs.getString("category_name"), rs.getString("description"),
@@ -261,5 +305,9 @@ public class StudentAcademicService {
             String majorCode, String majorName) {}
     public record CurriculumCourse(String courseId, String code, String name, int credits,
             int semesterNumber, boolean mandatory, String groupName) {}
+    public record AcademicWarning(String id, String studentId, String semesterId, String semesterCode,
+            String semesterName, String warningType, String severity, String description,
+            String actionRequired, LocalDateTime acknowledgedAt, LocalDateTime resolvedAt,
+            LocalDateTime createdAt) {}
 }
 

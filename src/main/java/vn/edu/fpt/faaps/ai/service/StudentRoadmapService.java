@@ -36,20 +36,86 @@ class StudentRoadmapService {
     }
 
     StudyRoadmapDto generate(UUID studentId, GenerateRoadmapDto input) {
+        validateInput(input);
+        updateExpectedGraduationIfProvided(studentId, input);
         List<Map<String, Object>> courses = curriculumCourses(studentId);
         int maxCredits = input != null && input.maxCreditsPerSemester() != null
                 && input.maxCreditsPerSemester() > 0 ? input.maxCreditsPerSemester() : 20;
-        Map<Integer, List<RoadmapCourseDto>> grouped = groupCourses(courses, maxCredits);
+        Map<Integer, List<RoadmapCourseDto>> grouped = groupCourses(courses, maxCredits, input);
         List<RoadmapSemesterDto> semesters = semesters(grouped, maxCredits);
         int totalCredits = semesters.stream().mapToInt(RoadmapSemesterDto::totalCredits).sum();
         String planId = UUID.randomUUID().toString();
         save(studentId, planId, semesters, totalCredits);
-        String description = input != null && input.goal() != null
-                ? "Customized for goal: " + input.goal()
-                : "Optimal curriculum progression based on prerequisites and university guidelines.";
+        String description = buildDescription(input);
         return new StudyRoadmapDto(planId, studentId.toString(), "Curriculum Study Roadmap",
                 description, LocalDateTime.now().format(ISO_DT), "RULE_BASED", null,
                 semesters.size(), totalCredits, semesters);
+    }
+
+    private void validateInput(GenerateRoadmapDto input) {
+        if (input == null) {
+            return;
+        }
+        if (input.maxCreditsPerSemester() != null && (input.maxCreditsPerSemester() < 1 || input.maxCreditsPerSemester() > 30)) {
+            throw new IllegalArgumentException("maxCreditsPerSemester must be between 1 and 30");
+        }
+        if (input.targetGpa() != null && (input.targetGpa() < 0.0 || input.targetGpa() > 10.0)) {
+            throw new IllegalArgumentException("targetGpa must be between 0.00 and 10.00");
+        }
+        if (input.orientation() != null && !input.orientation().isBlank()) {
+            String orient = input.orientation().strip().toUpperCase();
+            if (!Set.of("ACADEMIC", "JOB", "RESEARCH", "ENTREPRENEURIAL").contains(orient)) {
+                throw new IllegalArgumentException("orientation must be ACADEMIC, JOB, RESEARCH, or ENTREPRENEURIAL");
+            }
+        }
+    }
+
+    private void updateExpectedGraduationIfProvided(UUID studentId, GenerateRoadmapDto input) {
+        if (input == null || input.expectedGraduationSemesterId() == null || input.expectedGraduationSemesterId().isBlank()) {
+            return;
+        }
+        String expSemId = input.expectedGraduationSemesterId().strip();
+        try {
+            List<String> exists = jdbc.query("SELECT id FROM semesters WHERE id = ?",
+                    (rs, row) -> rs.getString(1), expSemId);
+            if (!exists.isEmpty()) {
+                jdbc.update("UPDATE students SET expected_graduation_semester_id = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                        expSemId, studentId.toString());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String buildDescription(GenerateRoadmapDto input) {
+        if (input == null) {
+            return "Optimal curriculum progression based on prerequisites and university guidelines.";
+        }
+        List<String> parts = new ArrayList<>();
+        if (input.goal() != null && !input.goal().isBlank()) {
+            parts.add("Customized for goal: " + input.goal().strip());
+        }
+        if (input.orientation() != null && !input.orientation().isBlank()) {
+            parts.add("Orientation: " + input.orientation().strip().toUpperCase());
+        }
+        if (input.targetGpa() != null) {
+            parts.add(String.format(java.util.Locale.ROOT, "Target GPA: %.2f", input.targetGpa()));
+        }
+        if (input.expectedGraduationSemesterId() != null && !input.expectedGraduationSemesterId().isBlank()) {
+            String semCode = resolveSemesterCode(input.expectedGraduationSemesterId().strip());
+            parts.add("Target graduation: " + (semCode != null ? semCode : input.expectedGraduationSemesterId().strip()));
+        }
+        return parts.isEmpty()
+                ? "Optimal curriculum progression based on prerequisites and university guidelines."
+                : String.join(" | ", parts);
+    }
+
+    private String resolveSemesterCode(String semesterId) {
+        try {
+            return jdbc.query("SELECT code FROM semesters WHERE id = ?", (rs, row) -> rs.getString(1), semesterId)
+                    .stream().findFirst().orElse(null);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private List<Map<String, Object>> curriculumCourses(UUID studentId) {
@@ -91,10 +157,13 @@ class StudentRoadmapService {
         }
     }
 
-    private Map<Integer, List<RoadmapCourseDto>> groupCourses(List<Map<String, Object>> rows, int maxCredits) {
+    private Map<Integer, List<RoadmapCourseDto>> groupCourses(List<Map<String, Object>> rows, int maxCredits,
+            GenerateRoadmapDto input) {
         Map<Integer, List<RoadmapCourseDto>> grouped = new HashMap<>();
         int semester = 1;
         int creditsInSemester = 0;
+        String orientSuffix = input != null && input.orientation() != null && !input.orientation().isBlank()
+                ? " (" + input.orientation().strip().toUpperCase() + " track)" : "";
         for (Map<String, Object> row : rows) {
             int credits = ((Number) row.getOrDefault("credits", 3)).intValue();
             if (creditsInSemester + credits > maxCredits) {
@@ -105,8 +174,8 @@ class StudentRoadmapService {
             boolean mandatory = booleanValue(row.get("is_mandatory"));
             String courseId = row.get("id").toString();
             String reason = mandatory
-                    ? "Mandatory core curriculum course required for degree completion."
-                    : "Recommended elective to satisfy degree specialization requirements.";
+                    ? "Mandatory core curriculum course required for degree completion" + orientSuffix + "."
+                    : "Recommended elective to satisfy degree specialization requirements" + orientSuffix + ".";
             var course = new RoadmapCourseDto(courseId, (String) row.get("code"), (String) row.get("name"),
                     credits, (String) row.get("category_name"), mandatory, mandatory ? "HIGH" : "MEDIUM",
                     semester == 1 ? "IN_PROGRESS" : "PLANNED", reason, prerequisites(courseId));

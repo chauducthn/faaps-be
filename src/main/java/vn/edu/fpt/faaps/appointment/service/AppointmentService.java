@@ -189,31 +189,51 @@ public class AppointmentService {
 
     @Transactional
     public BookedAppointmentDto updateAppointmentStatus(UUID appointmentId, UUID advisorId, UpdateAppointmentStatusDto body) {
-        String status = body.status().toUpperCase(Locale.ROOT);
-        if (!"ACCEPTED".equals(status) && !"REJECTED".equals(status)) {
-            throw new IllegalArgumentException("status must be ACCEPTED or REJECTED");
+        String status = body.status() == null ? "" : body.status().strip().toUpperCase(Locale.ROOT);
+        if (!List.of("ACCEPTED", "REJECTED", "CANCELLED", "COMPLETED", "NO_SHOW").contains(status)) {
+            throw new IllegalArgumentException("status must be ACCEPTED, REJECTED, CANCELLED, COMPLETED, or NO_SHOW");
         }
-        if ("REJECTED".equals(status) && (body.reason() == null || body.reason().isBlank())) {
-            throw new IllegalArgumentException("Reason is required when rejecting an appointment");
+        String noteOrSummary = body.consultationSummary() != null && !body.consultationSummary().isBlank()
+                ? body.consultationSummary().strip()
+                : (body.reason() != null && !body.reason().isBlank() ? body.reason().strip() : null);
+
+        if (("REJECTED".equals(status) || "CANCELLED".equals(status)) && noteOrSummary == null) {
+            throw new IllegalArgumentException("Reason is required when rejecting or cancelling an appointment");
         }
 
-        int updated = jdbc.update("""
-                UPDATE advising_sessions
-                SET status = ?, summary = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND advisor_id = ? AND status = 'PENDING'
-                """, status, body.reason() != null ? body.reason().strip() : null,
-                appointmentId.toString(), advisorId.toString());
+        int updated;
+        if ("ACCEPTED".equals(status) || "REJECTED".equals(status)) {
+            updated = jdbc.update("""
+                    UPDATE advising_sessions
+                    SET status = ?, summary = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND advisor_id = ? AND status = 'PENDING'
+                    """, status, noteOrSummary, appointmentId.toString(), advisorId.toString());
+        } else if ("COMPLETED".equals(status) || "NO_SHOW".equals(status)) {
+            updated = jdbc.update("""
+                    UPDATE advising_sessions
+                    SET status = ?, summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND advisor_id = ?
+                      AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
+                    """, status, noteOrSummary, appointmentId.toString(), advisorId.toString());
+        } else {
+            updated = jdbc.update("""
+                    UPDATE advising_sessions
+                    SET status = 'CANCELLED', summary = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND advisor_id = ?
+                      AND status NOT IN ('CANCELLED', 'COMPLETED')
+                    """, noteOrSummary, appointmentId.toString(), advisorId.toString());
+        }
 
         if (updated == 0) {
             boolean exists = !jdbc.queryForList("SELECT id FROM advising_sessions WHERE id = ?", appointmentId.toString()).isEmpty();
             if (!exists) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Appointment not found");
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment is not pending or unauthorized");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment cannot transition to " + status + " or unauthorized");
         }
 
         BookedAppointmentDto appointment = getBookedAppointment(appointmentId);
 
         String notifTitle = "Appointment " + status;
-        String notifMsg = "Your appointment has been " + status.toLowerCase(Locale.ROOT);
+        String notifMsg = "Your appointment has been marked as " + status.toLowerCase(Locale.ROOT).replace('_', ' ');
         jdbc.update("""
                 INSERT INTO notifications (id, recipient_user_id, notification_type, title, message, is_read)
                 VALUES (?, ?, 'INFO', ?, ?, FALSE)

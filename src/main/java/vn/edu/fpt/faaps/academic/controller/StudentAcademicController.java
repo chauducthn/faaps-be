@@ -85,6 +85,11 @@ public class StudentAcademicController {
         return academics.curriculumCourses(student.id());
     }
 
+    @GetMapping("/warnings")
+    public List<StudentAcademicService.AcademicWarning> warnings(@AuthenticationPrincipal AuthSession student) {
+        return academics.warnings(student.id());
+    }
+
     /** Spring hides the reason of a ResponseStatusException by default; client UI needs the specific message. */
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ApiError> failed(ResponseStatusException exception) {

@@ -81,20 +81,26 @@ public class AppointmentReadRepository {
         LocalDateTime start = rs.getTimestamp("scheduled_at").toLocalDateTime();
         LocalDateTime end = end(rs, start);
         Timestamp created = rs.getTimestamp("created_at");
+        String status = rs.getString("status");
+        String summary = rs.getString("summary");
+        String consultationSummary = "COMPLETED".equalsIgnoreCase(status) ? summary : null;
         return new AdvisorAppointmentDto(rs.getString("id"), rs.getString("student_id"),
                 rs.getString("student_name"), rs.getString("student_code"), start.format(ISO_DT),
-                end.format(ISO_DT), rs.getString("agenda"), rs.getString("status"),
-                rs.getString("summary"), created == null ? null : created.toLocalDateTime().format(ISO_DT));
+                end.format(ISO_DT), rs.getString("agenda"), status,
+                summary, consultationSummary, created == null ? null : created.toLocalDateTime().format(ISO_DT));
     }
 
     private BookedAppointmentDto mapBooked(ResultSet rs, int row) throws SQLException {
         LocalDateTime start = rs.getTimestamp("scheduled_at").toLocalDateTime();
         LocalDateTime end = end(rs, start);
         Timestamp created = rs.getTimestamp("created_at");
+        String status = rs.getString("status");
+        String summary = rs.getString("summary");
+        String consultationSummary = "COMPLETED".equalsIgnoreCase(status) ? summary : null;
         return new BookedAppointmentDto(rs.getString("id"), rs.getString("student_id"),
                 rs.getString("student_name"), rs.getString("student_code"), rs.getString("advisor_id"),
                 rs.getString("advisor_name"), start.format(ISO_DT), end.format(ISO_DT),
-                rs.getString("agenda"), rs.getString("status"), rs.getString("summary"),
+                rs.getString("agenda"), status, summary, consultationSummary,
                 created == null ? null : created.toLocalDateTime().format(ISO_DT));
     }
 

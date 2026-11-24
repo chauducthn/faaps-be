@@ -35,5 +35,30 @@ public class AdminNotificationPublisher {
             publish.run();
         }
     }
+
+    public void notifyAdvisor(String advisorUserId, Object payload) {
+        publishAfterCommit(() -> {
+            messaging.convertAndSendToUser(advisorUserId, "/queue/advisor/notifications", payload);
+            messaging.convertAndSendToUser(advisorUserId, "/queue/notifications", payload);
+        });
+    }
+
+    public void notifyStudent(String studentUserId, Object payload) {
+        publishAfterCommit(() -> {
+            messaging.convertAndSendToUser(studentUserId, "/queue/student/notifications", payload);
+            messaging.convertAndSendToUser(studentUserId, "/queue/notifications", payload);
+        });
+    }
+
+    private void publishAfterCommit(Runnable publish) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() { publish.run(); }
+            });
+        } else {
+            publish.run();
+        }
+    }
 }
 
