@@ -121,7 +121,7 @@ public class AdminAcademicRuleController {
     }
 
     public record CreateRuleRequest(
-            @NotNull UUID curriculumVersionId,
+            UUID curriculumVersionId,
             @NotBlank String policyType,
             String conditionExpression,
             String restrictionExpression,

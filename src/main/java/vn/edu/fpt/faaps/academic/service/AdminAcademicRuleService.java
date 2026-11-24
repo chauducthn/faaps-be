@@ -128,8 +128,9 @@ public class AdminAcademicRuleService {
     public RuleSummary create(UUID curriculumVersionId, String policyType, String conditionExpression,
             String restrictionExpression, Boolean approvalRequired, Integer priority,
             String description, String displayMessage, Boolean isActive, String status) {
-        if (curriculumVersionId == null) {
-            throw new IllegalArgumentException("curriculumVersionId is required");
+        UUID effectiveCvId = curriculumVersionId != null ? curriculumVersionId : resolveDefaultCurriculumVersionId();
+        if (effectiveCvId == null) {
+            throw new IllegalArgumentException("curriculumVersionId is required when no curriculum versions exist");
         }
         if (policyType == null || policyType.isBlank()) {
             throw new IllegalArgumentException("policyType is required");
@@ -150,10 +151,30 @@ public class AdminAcademicRuleService {
                     is_active, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """,
-                id.toString(), curriculumVersionId.toString(), type, conditionExpression,
+                id.toString(), effectiveCvId.toString(), type, conditionExpression,
                 restrictionExpression, approval, prio, description, displayMessage, active);
 
         return detail(id);
+    }
+
+    private UUID resolveDefaultCurriculumVersionId() {
+        try {
+            List<String> ids = jdbc.query(
+                    "SELECT id FROM curriculum_versions ORDER BY is_current DESC, created_at DESC LIMIT 1",
+                    (rs, row) -> rs.getString(1));
+            if (!ids.isEmpty() && ids.get(0) != null) {
+                return UUID.fromString(ids.get(0));
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            List<String> ids = jdbc.query("SELECT id FROM curriculum_versions LIMIT 1", (rs, row) -> rs.getString(1));
+            if (!ids.isEmpty() && ids.get(0) != null) {
+                return UUID.fromString(ids.get(0));
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     @Transactional

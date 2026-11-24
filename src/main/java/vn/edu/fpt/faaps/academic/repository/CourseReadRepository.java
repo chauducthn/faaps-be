@@ -152,6 +152,7 @@ public final class CourseReadRepository {
     }
 
     private CourseSummary mapSummary(ResultSet rs) throws SQLException {
+        String obj = rs.getString("objectives");
         return new CourseSummary(
                 UUID.fromString(rs.getString("id")),
                 rs.getString("code"),
@@ -161,6 +162,7 @@ public final class CourseReadRepository {
                 rs.getString("category_code"),
                 rs.getString("category_name"),
                 rs.getString("description"),
+                AdminCourseService.extractMaterialLink(obj),
                 rs.getString("status"),
                 rs.getInt("prerequisite_count"),
                 rs.getInt("curriculum_count"),

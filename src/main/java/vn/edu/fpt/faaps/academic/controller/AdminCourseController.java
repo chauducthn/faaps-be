@@ -93,18 +93,22 @@ public class AdminCourseController {
 
     @PostMapping
     public ResponseEntity<AdminCourseService.CourseDetail> create(@Valid @RequestBody CreateCourseRequest request) {
+        String effectiveObjectives = request.materialLink() != null && !request.materialLink().isBlank()
+                ? request.materialLink().strip() : request.objectives();
         AdminCourseService.CourseDetail created = courses.create(
                 request.code(), request.name(), request.credits(), request.categoryId(),
-                request.description(), request.objectives(), request.learningOutcomes(),
+                request.description(), effectiveObjectives, request.learningOutcomes(),
                 request.status(), request.prerequisites());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PutMapping("/{id}")
     public AdminCourseService.CourseDetail update(@PathVariable UUID id, @Valid @RequestBody UpdateCourseRequest request) {
+        String effectiveObjectives = request.materialLink() != null
+                ? request.materialLink().strip() : request.objectives();
         return courses.update(
                 id, request.code(), request.name(), request.credits(), request.categoryId(),
-                request.description(), request.objectives(), request.learningOutcomes(),
+                request.description(), effectiveObjectives, request.learningOutcomes(),
                 request.status(), request.prerequisites());
     }
 
@@ -197,8 +201,14 @@ public class AdminCourseController {
             String description,
             String objectives,
             String learningOutcomes,
+            String materialLink,
             String status,
             List<AdminCourseService.PrerequisiteInput> prerequisites) {
+        public CreateCourseRequest(String code, String name, Integer credits, UUID categoryId,
+                String description, String objectives, String learningOutcomes, String status,
+                List<AdminCourseService.PrerequisiteInput> prerequisites) {
+            this(code, name, credits, categoryId, description, objectives, learningOutcomes, null, status, prerequisites);
+        }
     }
 
     public record UpdateCourseRequest(
@@ -209,8 +219,14 @@ public class AdminCourseController {
             String description,
             String objectives,
             String learningOutcomes,
+            String materialLink,
             String status,
             List<AdminCourseService.PrerequisiteInput> prerequisites) {
+        public UpdateCourseRequest(String code, String name, Integer credits, UUID categoryId,
+                String description, String objectives, String learningOutcomes, String status,
+                List<AdminCourseService.PrerequisiteInput> prerequisites) {
+            this(code, name, credits, categoryId, description, objectives, learningOutcomes, null, status, prerequisites);
+        }
     }
 
     public record BulkDeleteRequest(@NotEmpty List<UUID> ids) {

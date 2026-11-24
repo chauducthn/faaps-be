@@ -234,15 +234,41 @@ public class AdminCourseService {
     }
 
     public record CourseSummary(UUID id, String code, String name, int credits, UUID categoryId,
-            String categoryCode, String categoryName, String description, String status, int prerequisiteCount,
-            int usedInCurriculumCount, LocalDateTime createdAt, LocalDateTime updatedAt) {
+            String categoryCode, String categoryName, String description, String materialLink,
+            String status, int prerequisiteCount, int usedInCurriculumCount,
+            LocalDateTime createdAt, LocalDateTime updatedAt) {
+        public CourseSummary(UUID id, String code, String name, int credits, UUID categoryId,
+                String categoryCode, String categoryName, String description, String status, int prerequisiteCount,
+                int usedInCurriculumCount, LocalDateTime createdAt, LocalDateTime updatedAt) {
+            this(id, code, name, credits, categoryId, categoryCode, categoryName, description, null,
+                    status, prerequisiteCount, usedInCurriculumCount, createdAt, updatedAt);
+        }
     }
 
     public record CourseDetail(UUID id, String code, String name, int credits, UUID categoryId,
             String categoryCode, String categoryName, String description, String objectives,
-            String learningOutcomes, String status, LocalDateTime createdAt, LocalDateTime updatedAt,
+            String learningOutcomes, String materialLink, String status,
+            LocalDateTime createdAt, LocalDateTime updatedAt,
             List<PrerequisiteItem> prerequisites, List<CourseReference> referencedBy,
             int usedInCurriculumCount) {
+        public CourseDetail(UUID id, String code, String name, int credits, UUID categoryId,
+                String categoryCode, String categoryName, String description, String objectives,
+                String learningOutcomes, String status, LocalDateTime createdAt, LocalDateTime updatedAt,
+                List<PrerequisiteItem> prerequisites, List<CourseReference> referencedBy,
+                int usedInCurriculumCount) {
+            this(id, code, name, credits, categoryId, categoryCode, categoryName, description, objectives,
+                    learningOutcomes, extractMaterialLink(objectives), status, createdAt, updatedAt,
+                    prerequisites, referencedBy, usedInCurriculumCount);
+        }
+    }
+
+    public static String extractMaterialLink(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.strip();
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return trimmed;
+        }
+        return null;
     }
 
     public record CourseReference(UUID courseId, String courseCode, String courseName) {
