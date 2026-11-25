@@ -210,18 +210,24 @@ if ($before.Exists) {
     }
 }
 
-$SchemaFile    = Join-Path $RepoRoot "sql\faaps_schema_mysql84.sql"
-$MigrationFile = Join-Path $RepoRoot "sql\2026-11-19_attendance_and_report_fixes.sql"
-$SeedFile      = Join-Path $RepoRoot "sql\2026-11-24_seed_local_if_empty.sql"
+$SchemaFile     = Join-Path $RepoRoot "sql\faaps_schema_mysql84.sql"
+$MigrationFile1 = Join-Path $RepoRoot "sql\2026-11-19_attendance_and_report_fixes.sql"
+$MigrationFile2 = Join-Path $RepoRoot "sql\2026-11-25_course_material_link_and_appointment_summary.sql"
+$SeedFile       = Join-Path $RepoRoot "sql\2026-11-24_seed_local_if_empty.sql"
 
 if ($missingSchema) {
     Write-Host "[*] Missing database or tables detected. Applying schema & migrations..." -ForegroundColor Cyan
     if (-not $before.Exists) {
         Invoke-MySqlFile -FilePath $SchemaFile
     }
-    if (Test-Path $MigrationFile) {
-        Invoke-MySqlFile -FilePath $MigrationFile -Database $DbName
+    if (Test-Path $MigrationFile1) {
+        Invoke-MySqlFile -FilePath $MigrationFile1 -Database $DbName
     }
+    if (Test-Path $MigrationFile2) {
+        Invoke-MySqlFile -FilePath $MigrationFile2 -Database $DbName
+    }
+} elseif (Test-Path $MigrationFile2) {
+    Invoke-MySqlFile -FilePath $MigrationFile2 -Database $DbName
 }
 
 if ($missingSchema -or $emptyCoreTables.Count -gt 0 -or $Force) {

@@ -7,8 +7,32 @@
 USE faaps;
 
 -- -----------------------------------------------------------------------------
--- 0. Ensure incremental schema tables exist
+-- 0. Ensure incremental schema tables & columns exist
 -- -----------------------------------------------------------------------------
+SET @col_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'courses' AND COLUMN_NAME = 'material_link'
+);
+SET @sql_stmt := IF(@col_exists = 0,
+  'ALTER TABLE `courses` ADD COLUMN `material_link` VARCHAR(500) NULL AFTER `learning_outcomes`',
+  'SELECT 1'
+);
+PREPARE stmt FROM @sql_stmt;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @cs_exists := (
+  SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'advising_sessions' AND COLUMN_NAME = 'consultation_summary'
+);
+SET @cs_stmt := IF(@cs_exists = 0,
+  'ALTER TABLE `advising_sessions` ADD COLUMN `consultation_summary` TEXT NULL AFTER `summary`',
+  'SELECT 1'
+);
+PREPARE stmt2 FROM @cs_stmt;
+EXECUTE stmt2;
+DEALLOCATE PREPARE stmt2;
+
 CREATE TABLE IF NOT EXISTS `attendance_default_config` (
   `singleton_id` int PRIMARY KEY,
   `total_sessions` int NOT NULL DEFAULT 20,
@@ -194,10 +218,10 @@ SELECT UUID(), 'GEN', 'General Education & Soft Skills', 'Foreign languages, sof
 WHERE NOT EXISTS (SELECT 1 FROM course_categories WHERE code = 'GEN');
 
 -- -----------------------------------------------------------------------------
--- 7. Courses (including materialLink stored in learning_outcomes)
+-- 7. Courses (including dedicated material_link column)
 -- -----------------------------------------------------------------------------
-INSERT INTO courses (id, code, name, credits, category_id, description, objectives, learning_outcomes, status)
-SELECT UUID(), seed.code, seed.name, seed.credits, cat.id, seed.description, seed.objectives, seed.material_link, 'ACTIVE'
+INSERT INTO courses (id, code, name, credits, category_id, description, objectives, learning_outcomes, material_link, status)
+SELECT UUID(), seed.code, seed.name, seed.credits, cat.id, seed.description, seed.objectives, NULL, seed.material_link, 'ACTIVE'
 FROM (
   SELECT 'PRF192' AS code, 'Programming Fundamentals' AS name, 3 AS credits, 'CORE' AS cat_code,
          'Fundamental programming concepts, control structures, arrays, pointers, and file I/O with C' AS description,
@@ -263,10 +287,14 @@ FROM (
 JOIN course_categories cat ON cat.code = seed.cat_code
 WHERE NOT EXISTS (SELECT 1 FROM courses c WHERE c.code = seed.code);
 
--- Backfill materialLink (learning_outcomes) on existing seeded courses if NULL
+-- Backfill material_link on existing seeded courses if NULL
 UPDATE courses
-SET learning_outcomes = CONCAT('https://flm.fpt.edu.vn/gui/role/student/SyllabusDetails?sylId=', code)
-WHERE learning_outcomes IS NULL OR TRIM(learning_outcomes) = '';
+SET material_link = CONCAT('https://flm.fpt.edu.vn/gui/role/student/SyllabusDetails?sylId=', code)
+WHERE material_link IS NULL OR TRIM(material_link) = '';
+
+UPDATE courses
+SET learning_outcomes = NULL
+WHERE learning_outcomes LIKE 'http://%' OR learning_outcomes LIKE 'https://%';
 
 -- -----------------------------------------------------------------------------
 -- 8. Course Prerequisites

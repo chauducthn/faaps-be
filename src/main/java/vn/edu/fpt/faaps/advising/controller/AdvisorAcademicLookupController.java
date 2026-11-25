@@ -50,23 +50,46 @@ public class AdvisorAcademicLookupController {
             params.add(cat);
         }
 
-        List<CourseBase> bases = jdbc.query("""
-                SELECT c.id, c.code, c.name, c.credits,
-                       COALESCE(cat.name, cat.code, '') AS category_label,
-                       c.description, c.objectives, c.learning_outcomes
-                FROM courses c
-                LEFT JOIN course_categories cat ON cat.id = c.category_id
-                """ + where + " ORDER BY c.code ASC",
-                (rs, row) -> new CourseBase(
-                        rs.getString("id"),
-                        rs.getString("code"),
-                        rs.getString("name"),
-                        rs.getInt("credits"),
-                        rs.getString("category_label") != null ? rs.getString("category_label") : "",
-                        rs.getString("description") != null ? rs.getString("description") : "",
-                        rs.getString("objectives") != null ? rs.getString("objectives") : "",
-                        rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : ""
-                ), params.toArray());
+        List<CourseBase> bases;
+        try {
+            bases = jdbc.query("""
+                    SELECT c.id, c.code, c.name, c.credits,
+                           COALESCE(cat.name, cat.code, '') AS category_label,
+                           c.description, c.objectives, c.learning_outcomes, c.material_link
+                    FROM courses c
+                    LEFT JOIN course_categories cat ON cat.id = c.category_id
+                    """ + where + " ORDER BY c.code ASC",
+                    (rs, row) -> new CourseBase(
+                            rs.getString("id"),
+                            rs.getString("code"),
+                            rs.getString("name"),
+                            rs.getInt("credits"),
+                            rs.getString("category_label") != null ? rs.getString("category_label") : "",
+                            rs.getString("description") != null ? rs.getString("description") : "",
+                            rs.getString("objectives") != null ? rs.getString("objectives") : "",
+                            rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : "",
+                            rs.getString("material_link")
+                    ), params.toArray());
+        } catch (Exception ex) {
+            bases = jdbc.query("""
+                    SELECT c.id, c.code, c.name, c.credits,
+                           COALESCE(cat.name, cat.code, '') AS category_label,
+                           c.description, c.objectives, c.learning_outcomes
+                    FROM courses c
+                    LEFT JOIN course_categories cat ON cat.id = c.category_id
+                    """ + where + " ORDER BY c.code ASC",
+                    (rs, row) -> new CourseBase(
+                            rs.getString("id"),
+                            rs.getString("code"),
+                            rs.getString("name"),
+                            rs.getInt("credits"),
+                            rs.getString("category_label") != null ? rs.getString("category_label") : "",
+                            rs.getString("description") != null ? rs.getString("description") : "",
+                            rs.getString("objectives") != null ? rs.getString("objectives") : "",
+                            rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : "",
+                            null
+                    ), params.toArray());
+        }
 
         List<LookupCourse> result = new ArrayList<>(bases.size());
         for (CourseBase base : bases) {
@@ -79,6 +102,7 @@ public class AdvisorAcademicLookupController {
                     base.description(),
                     base.objectives(),
                     base.learningOutcomes(),
+                    base.materialLink(),
                     loadPrerequisites(base.id()),
                     List.of()
             ));
@@ -88,23 +112,46 @@ public class AdvisorAcademicLookupController {
 
     @GetMapping("/courses/{id}")
     public LookupCourse getCourseDetail(@PathVariable UUID id) {
-        List<CourseBase> bases = jdbc.query("""
-                SELECT c.id, c.code, c.name, c.credits,
-                       COALESCE(cat.name, cat.code, '') AS category_label,
-                       c.description, c.objectives, c.learning_outcomes
-                FROM courses c
-                LEFT JOIN course_categories cat ON cat.id = c.category_id
-                WHERE c.id = ?
-                """, (rs, row) -> new CourseBase(
-                rs.getString("id"),
-                rs.getString("code"),
-                rs.getString("name"),
-                rs.getInt("credits"),
-                rs.getString("category_label") != null ? rs.getString("category_label") : "",
-                rs.getString("description") != null ? rs.getString("description") : "",
-                rs.getString("objectives") != null ? rs.getString("objectives") : "",
-                rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : ""
-        ), id.toString());
+        List<CourseBase> bases;
+        try {
+            bases = jdbc.query("""
+                    SELECT c.id, c.code, c.name, c.credits,
+                           COALESCE(cat.name, cat.code, '') AS category_label,
+                           c.description, c.objectives, c.learning_outcomes, c.material_link
+                    FROM courses c
+                    LEFT JOIN course_categories cat ON cat.id = c.category_id
+                    WHERE c.id = ?
+                    """, (rs, row) -> new CourseBase(
+                    rs.getString("id"),
+                    rs.getString("code"),
+                    rs.getString("name"),
+                    rs.getInt("credits"),
+                    rs.getString("category_label") != null ? rs.getString("category_label") : "",
+                    rs.getString("description") != null ? rs.getString("description") : "",
+                    rs.getString("objectives") != null ? rs.getString("objectives") : "",
+                    rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : "",
+                    rs.getString("material_link")
+            ), id.toString());
+        } catch (Exception ex) {
+            bases = jdbc.query("""
+                    SELECT c.id, c.code, c.name, c.credits,
+                           COALESCE(cat.name, cat.code, '') AS category_label,
+                           c.description, c.objectives, c.learning_outcomes
+                    FROM courses c
+                    LEFT JOIN course_categories cat ON cat.id = c.category_id
+                    WHERE c.id = ?
+                    """, (rs, row) -> new CourseBase(
+                    rs.getString("id"),
+                    rs.getString("code"),
+                    rs.getString("name"),
+                    rs.getInt("credits"),
+                    rs.getString("category_label") != null ? rs.getString("category_label") : "",
+                    rs.getString("description") != null ? rs.getString("description") : "",
+                    rs.getString("objectives") != null ? rs.getString("objectives") : "",
+                    rs.getString("learning_outcomes") != null ? rs.getString("learning_outcomes") : "",
+                    null
+            ), id.toString());
+        }
 
         if (bases.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Course not found");
@@ -119,6 +166,7 @@ public class AdvisorAcademicLookupController {
                 base.description(),
                 base.objectives(),
                 base.learningOutcomes(),
+                base.materialLink(),
                 loadPrerequisites(base.id()),
                 List.of()
         );
@@ -228,7 +276,7 @@ public class AdvisorAcademicLookupController {
     }
 
     private record CourseBase(String id, String code, String name, int credits, String category,
-            String description, String objectives, String learningOutcomes) {}
+            String description, String objectives, String learningOutcomes, String materialLink) {}
     private record CurriculumBase(String id, String majorCode, String majorName, String version,
             String name, String description, int majorCredits) {}
     private record CurriculumCourseRow(int semesterNumber, String courseCode, int credits) {}
@@ -236,8 +284,14 @@ public class AdvisorAcademicLookupController {
     public record LookupPrerequisite(String courseCode, String courseName, int groupNo, BigDecimal minimumScore) {}
     public record SyllabusWeek(int week, String topic, String content) {}
     public record LookupCourse(String id, String code, String name, int credits, String category,
-            String description, String objectives, String learningOutcomes,
-            List<LookupPrerequisite> prerequisites, List<SyllabusWeek> syllabus) {}
+            String description, String objectives, String learningOutcomes, String materialLink,
+            List<LookupPrerequisite> prerequisites, List<SyllabusWeek> syllabus) {
+        public LookupCourse(String id, String code, String name, int credits, String category,
+                String description, String objectives, String learningOutcomes,
+                List<LookupPrerequisite> prerequisites, List<SyllabusWeek> syllabus) {
+            this(id, code, name, credits, category, description, objectives, learningOutcomes, null, prerequisites, syllabus);
+        }
+    }
     public record LookupSemester(int semesterNumber, List<String> courses) {}
     public record LookupCurriculum(String id, String majorCode, String majorName, String version,
             String name, String description, int totalCredits, List<LookupSemester> semesters) {}

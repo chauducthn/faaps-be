@@ -92,8 +92,8 @@ INSERT INTO course_categories (id, code, name, description)
 SELECT UUID(), 'SPEC', 'Specialization & Capstone', 'Major specialization and graduation capstone courses'
 WHERE NOT EXISTS (SELECT 1 FROM course_categories WHERE code='SPEC');
 
--- 7. Courses (with materialLink in learning_outcomes)
-INSERT INTO courses (id, code, name, credits, category_id, description, learning_outcomes, status)
+-- 7. Courses (with dedicated material_link column)
+INSERT INTO courses (id, code, name, credits, category_id, description, material_link, status)
 SELECT UUID(), seed.code, seed.name, 3, category.id, seed.description,
   CONCAT('https://flm.fpt.edu.vn/gui/role/student/SyllabusDetails?sylId=', seed.code), 'ACTIVE'
 FROM course_categories category JOIN (
@@ -107,6 +107,14 @@ FROM course_categories category JOIN (
   UNION ALL SELECT 'IAI101', 'Introduction to Information Assurance', 'Security principles, threats, controls, and assurance practices'
 ) seed
 WHERE category.code='CORE' AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.code=seed.code);
+
+UPDATE courses
+SET material_link = CONCAT('https://flm.fpt.edu.vn/gui/role/student/SyllabusDetails?sylId=', code)
+WHERE material_link IS NULL OR TRIM(material_link) = '';
+
+UPDATE courses
+SET learning_outcomes = NULL
+WHERE learning_outcomes LIKE 'http://%' OR learning_outcomes LIKE 'https://%';
 
 -- 8. Curriculum Courses
 INSERT INTO curriculum_courses (id, curriculum_version_id, course_id, semester_number, is_mandatory)

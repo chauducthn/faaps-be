@@ -193,12 +193,17 @@ public class AppointmentService {
         if (!List.of("ACCEPTED", "REJECTED", "CANCELLED", "COMPLETED", "NO_SHOW").contains(status)) {
             throw new IllegalArgumentException("status must be ACCEPTED, REJECTED, CANCELLED, COMPLETED, or NO_SHOW");
         }
-        String noteOrSummary = body.consultationSummary() != null && !body.consultationSummary().isBlank()
-                ? body.consultationSummary().strip()
-                : (body.reason() != null && !body.reason().isBlank() ? body.reason().strip() : null);
+        String consultationSummary = body.consultationSummary() != null && !body.consultationSummary().isBlank()
+                ? body.consultationSummary().strip() : null;
+        String reason = body.reason() != null && !body.reason().isBlank()
+                ? body.reason().strip() : null;
+        String noteOrSummary = consultationSummary != null ? consultationSummary : reason;
 
         if (("REJECTED".equals(status) || "CANCELLED".equals(status)) && noteOrSummary == null) {
             throw new IllegalArgumentException("Reason is required when rejecting or cancelling an appointment");
+        }
+        if ("COMPLETED".equals(status) && noteOrSummary == null) {
+            throw new IllegalArgumentException("consultationSummary is required when completing an appointment");
         }
 
         int updated;
@@ -207,14 +212,33 @@ public class AppointmentService {
                     UPDATE advising_sessions
                     SET status = ?, summary = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND advisor_id = ? AND status = 'PENDING'
-                    """, status, noteOrSummary, appointmentId.toString(), advisorId.toString());
-        } else if ("COMPLETED".equals(status) || "NO_SHOW".equals(status)) {
+                    """, status, reason != null ? reason : noteOrSummary, appointmentId.toString(), advisorId.toString());
+        } else if ("COMPLETED".equals(status)) {
+            try {
+                updated = jdbc.update("""
+                        UPDATE advising_sessions
+                        SET status = 'COMPLETED',
+                            consultation_summary = COALESCE(?, consultation_summary),
+                            summary = COALESCE(?, summary),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ? AND advisor_id = ?
+                          AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
+                        """, noteOrSummary, reason, appointmentId.toString(), advisorId.toString());
+            } catch (Exception ex) {
+                updated = jdbc.update("""
+                        UPDATE advising_sessions
+                        SET status = 'COMPLETED', summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ? AND advisor_id = ?
+                          AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
+                        """, noteOrSummary, appointmentId.toString(), advisorId.toString());
+            }
+        } else if ("NO_SHOW".equals(status)) {
             updated = jdbc.update("""
                     UPDATE advising_sessions
-                    SET status = ?, summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
+                    SET status = 'NO_SHOW', summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND advisor_id = ?
-                      AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
-                    """, status, noteOrSummary, appointmentId.toString(), advisorId.toString());
+                      AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'NO_SHOW')
+                    """, noteOrSummary, appointmentId.toString(), advisorId.toString());
         } else {
             updated = jdbc.update("""
                     UPDATE advising_sessions

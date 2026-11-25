@@ -736,7 +736,9 @@ class ApiReportFixesAndAttendanceTest {
                     credits INT NOT NULL,
                     category_id VARCHAR(36) NOT NULL,
                     description TEXT,
+                    objectives TEXT,
                     learning_outcomes TEXT,
+                    material_link VARCHAR(500),
                     status VARCHAR(20) DEFAULT 'ACTIVE'
                 )
                 """);

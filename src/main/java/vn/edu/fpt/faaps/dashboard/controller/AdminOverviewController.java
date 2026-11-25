@@ -125,29 +125,77 @@ public class AdminOverviewController {
         long total = jdbc.queryForObject("SELECT COUNT(*)" + from + where, Long.class, values.toArray());
         values.add(size);
         values.add(page * size);
-        List<Appointment> items = jdbc.query("""
-                SELECT session.id, session.student_id, student.full_name AS student_name,
-                       session.advisor_id, advisor.full_name AS advisor_name,
-                       session.scheduled_at, session.ended_at, session.location,
-                       session.agenda, session.status
-                """ + from + where + " ORDER BY session.scheduled_at DESC, session.id DESC LIMIT ? OFFSET ?",
-                (result, row) -> appointment(result), values.toArray());
+        List<Appointment> items;
+        try {
+            items = jdbc.query("""
+                    SELECT session.id, session.student_id, student.full_name AS student_name,
+                           session.advisor_id, advisor.full_name AS advisor_name,
+                           session.scheduled_at, session.ended_at, session.location,
+                           session.agenda, session.summary, session.consultation_summary, session.status
+                    """ + from + where + " ORDER BY session.scheduled_at DESC, session.id DESC LIMIT ? OFFSET ?",
+                    (result, row) -> appointment(result), values.toArray());
+        } catch (Exception ex1) {
+            try {
+                items = jdbc.query("""
+                        SELECT session.id, session.student_id, student.full_name AS student_name,
+                               session.advisor_id, advisor.full_name AS advisor_name,
+                               session.scheduled_at, session.ended_at, session.location,
+                               session.agenda, session.summary, NULL AS consultation_summary, session.status
+                        """ + from + where + " ORDER BY session.scheduled_at DESC, session.id DESC LIMIT ? OFFSET ?",
+                        (result, row) -> appointment(result), values.toArray());
+            } catch (Exception ex2) {
+                items = jdbc.query("""
+                        SELECT session.id, session.student_id, student.full_name AS student_name,
+                               session.advisor_id, advisor.full_name AS advisor_name,
+                               session.scheduled_at, session.ended_at, session.location,
+                               session.agenda, session.status
+                        """ + from + where + " ORDER BY session.scheduled_at DESC, session.id DESC LIMIT ? OFFSET ?",
+                        (result, row) -> appointment(result), values.toArray());
+            }
+        }
         return new Page<>(items, page, size, total, (total + size - 1) / size);
     }
 
     @GetMapping("/appointments/{id}")
     public Appointment appointment(@PathVariable UUID id) {
-        return jdbc.query("""
-                SELECT session.id, session.student_id, student.full_name AS student_name,
-                       session.advisor_id, advisor.full_name AS advisor_name,
-                       session.scheduled_at, session.ended_at, session.location,
-                       session.agenda, session.status
-                FROM advising_sessions session
-                JOIN users student ON student.id = session.student_id
-                JOIN users advisor ON advisor.id = session.advisor_id
-                WHERE session.id = ?
-                """, (result, row) -> appointment(result), id.toString()).stream().findFirst()
-                .orElseThrow(NotFound::new);
+        List<Appointment> rows;
+        try {
+            rows = jdbc.query("""
+                    SELECT session.id, session.student_id, student.full_name AS student_name,
+                           session.advisor_id, advisor.full_name AS advisor_name,
+                           session.scheduled_at, session.ended_at, session.location,
+                           session.agenda, session.summary, session.consultation_summary, session.status
+                    FROM advising_sessions session
+                    JOIN users student ON student.id = session.student_id
+                    JOIN users advisor ON advisor.id = session.advisor_id
+                    WHERE session.id = ?
+                    """, (result, row) -> appointment(result), id.toString());
+        } catch (Exception ex1) {
+            try {
+                rows = jdbc.query("""
+                        SELECT session.id, session.student_id, student.full_name AS student_name,
+                               session.advisor_id, advisor.full_name AS advisor_name,
+                               session.scheduled_at, session.ended_at, session.location,
+                               session.agenda, session.summary, NULL AS consultation_summary, session.status
+                        FROM advising_sessions session
+                        JOIN users student ON student.id = session.student_id
+                        JOIN users advisor ON advisor.id = session.advisor_id
+                        WHERE session.id = ?
+                        """, (result, row) -> appointment(result), id.toString());
+            } catch (Exception ex2) {
+                rows = jdbc.query("""
+                        SELECT session.id, session.student_id, student.full_name AS student_name,
+                               session.advisor_id, advisor.full_name AS advisor_name,
+                               session.scheduled_at, session.ended_at, session.location,
+                               session.agenda, session.status
+                        FROM advising_sessions session
+                        JOIN users student ON student.id = session.student_id
+                        JOIN users advisor ON advisor.id = session.advisor_id
+                        WHERE session.id = ?
+                        """, (result, row) -> appointment(result), id.toString());
+            }
+        }
+        return rows.stream().findFirst().orElseThrow(NotFound::new);
     }
 
     @GetMapping("/appointments/summary")
@@ -171,13 +219,29 @@ public class AdminOverviewController {
     }
 
     private Appointment appointment(java.sql.ResultSet result) throws java.sql.SQLException {
+        String status = result.getString("status");
+        String summary = null;
+        String dedicatedCs = null;
+        try {
+            summary = result.getString("summary");
+        } catch (Exception ignored) {
+        }
+        try {
+            dedicatedCs = result.getString("consultation_summary");
+        } catch (Exception ignored) {
+        }
+        String consultationSummary = dedicatedCs != null ? dedicatedCs
+                : ("COMPLETED".equalsIgnoreCase(status) ? summary : null);
+        String decisionNote = (dedicatedCs != null && dedicatedCs.equals(summary) && "COMPLETED".equalsIgnoreCase(status))
+                ? null : ("COMPLETED".equalsIgnoreCase(status) && dedicatedCs == null ? null : summary);
         return new Appointment(result.getString("id"), result.getString("student_id"),
                 result.getString("student_name"), result.getString("advisor_id"),
                 result.getString("advisor_name"), result.getTimestamp("scheduled_at") == null
                         ? null : result.getTimestamp("scheduled_at").toLocalDateTime(),
                 result.getTimestamp("ended_at") == null
                         ? null : result.getTimestamp("ended_at").toLocalDateTime(),
-                result.getString("location"), result.getString("agenda"), result.getString("status"));
+                result.getString("location"), result.getString("agenda"),
+                decisionNote, consultationSummary, status);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
@@ -198,7 +262,14 @@ public class AdminOverviewController {
 
     public record Appointment(String id, String studentId, String studentName,
             String advisorId, String advisorName, java.time.LocalDateTime scheduledAt,
-            java.time.LocalDateTime endedAt, String location, String agenda, String status) {
+            java.time.LocalDateTime endedAt, String location, String agenda,
+            String decisionNote, String consultationSummary, String status) {
+        public Appointment(String id, String studentId, String studentName,
+                String advisorId, String advisorName, java.time.LocalDateTime scheduledAt,
+                java.time.LocalDateTime endedAt, String location, String agenda, String status) {
+            this(id, studentId, studentName, advisorId, advisorName, scheduledAt, endedAt,
+                    location, agenda, null, null, status);
+        }
     }
 
     public record Page<T>(List<T> items, int page, int size, long totalElements, long totalPages) {

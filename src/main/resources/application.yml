@@ -21,6 +21,8 @@ spring:
     open-in-view: false
 faaps:
   frontend-url: ${FAAPS_FRONTEND_URL:http://localhost:5173}
+  seed:
+    auto-enable: ${FAAPS_SEED_AUTO_ENABLE:false}
   ai:
     gemini-api-key: ${FAAPS_GEMINI_API_KEY:}
   auth:

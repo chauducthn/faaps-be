@@ -112,6 +112,7 @@ CREATE TABLE `courses` (
   `description` text,
   `objectives` text,
   `learning_outcomes` text,
+  `material_link` varchar(500),
   `status` varchar(20) DEFAULT 'ACTIVE' COMMENT 'ACTIVE, INACTIVE',
   `created_at` timestamp DEFAULT (CURRENT_TIMESTAMP),
   `updated_at` timestamp DEFAULT (CURRENT_TIMESTAMP)
@@ -356,10 +357,12 @@ CREATE TABLE `advising_sessions` (
   `scheduled_at` timestamp,
   `started_at` timestamp,
   `ended_at` timestamp,
+  `duration_minutes` int DEFAULT 30,
   `location` varchar(255),
   `meeting_link` varchar(500),
   `agenda` text,
   `summary` text,
+  `consultation_summary` text,
   `status` varchar(20) DEFAULT 'SCHEDULED' COMMENT 'SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED, NO_SHOW',
   `created_at` timestamp DEFAULT (CURRENT_TIMESTAMP),
   `updated_at` timestamp DEFAULT (CURRENT_TIMESTAMP)

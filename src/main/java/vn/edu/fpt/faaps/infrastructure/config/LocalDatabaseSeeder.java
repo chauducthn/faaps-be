@@ -64,7 +64,7 @@ public class LocalDatabaseSeeder implements ApplicationRunner {
 
     public LocalDatabaseSeeder(
             JdbcTemplate jdbc,
-            @Value("${faaps.seed.auto-enable:true}") boolean autoEnable) {
+            @Value("${faaps.seed.auto-enable:false}") boolean autoEnable) {
         this.jdbc = jdbc;
         this.autoEnable = autoEnable;
     }
@@ -77,7 +77,7 @@ public class LocalDatabaseSeeder implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        if (!autoEnable || isInMemoryTestDatabase()) {
+        if (!autoEnable || !isLocalDatabaseConnection()) {
             return;
         }
         try {
@@ -94,16 +94,23 @@ public class LocalDatabaseSeeder implements ApplicationRunner {
         }
     }
 
-    private boolean isInMemoryTestDatabase() {
+    private boolean isLocalDatabaseConnection() {
         DataSource ds = jdbc.getDataSource();
         if (ds == null) {
-            return true;
+            return false;
         }
         try (Connection conn = ds.getConnection()) {
             String url = conn.getMetaData().getURL();
-            return url != null && url.toLowerCase(Locale.ROOT).startsWith("jdbc:h2:");
+            if (url == null) {
+                return false;
+            }
+            String lower = url.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("jdbc:h2:")) {
+                return false;
+            }
+            return lower.contains("//localhost") || lower.contains("//127.0.0.1");
         } catch (Exception ex) {
-            return true;
+            return false;
         }
     }
 
@@ -463,7 +470,7 @@ public class LocalDatabaseSeeder implements ApplicationRunner {
         String id = UUID.randomUUID().toString();
         try {
             jdbc.update("""
-                    INSERT INTO courses (id, code, name, credits, category_id, description, learning_outcomes, status)
+                    INSERT INTO courses (id, code, name, credits, category_id, description, material_link, status)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
                     """, id, code, name, credits, categoryId, description, materialLink);
         } catch (Exception ex) {

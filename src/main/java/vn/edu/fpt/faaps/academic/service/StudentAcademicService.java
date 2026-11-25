@@ -175,12 +175,21 @@ public class StudentAcademicService {
     public List<Course> courses(String search, int page, int size) {
         if (page < 0 || size < 1 || size > 100) throw new IllegalArgumentException("Invalid pagination");
         String term = "%" + (search == null ? "" : search.strip().toLowerCase()) + "%";
-        return jdbc.query("""
-                SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,
-                       cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
-                WHERE c.status='ACTIVE' AND (LOWER(c.code) LIKE ? OR LOWER(c.name) LIKE ?)
-                ORDER BY c.code LIMIT ? OFFSET ?
-                """, (rs, row) -> mapCourse(rs), term, term, size, page * size);
+        try {
+            return jdbc.query("""
+                    SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,c.material_link,
+                           cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
+                    WHERE c.status='ACTIVE' AND (LOWER(c.code) LIKE ? OR LOWER(c.name) LIKE ?)
+                    ORDER BY c.code LIMIT ? OFFSET ?
+                    """, (rs, row) -> mapCourse(rs), term, term, size, page * size);
+        } catch (Exception ex) {
+            return jdbc.query("""
+                    SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,NULL AS material_link,
+                           cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
+                    WHERE c.status='ACTIVE' AND (LOWER(c.code) LIKE ? OR LOWER(c.name) LIKE ?)
+                    ORDER BY c.code LIMIT ? OFFSET ?
+                    """, (rs, row) -> mapCourse(rs), term, term, size, page * size);
+        }
     }
 
     public CoursePage coursesPaged(String search, int page, int size) {
@@ -197,12 +206,23 @@ public class StudentAcademicService {
     }
 
     public Course course(UUID id) {
-        return jdbc.query("""
-                SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,
-                       cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
-                WHERE c.id=? AND c.status='ACTIVE'
-                """, (rs, row) -> mapCourse(rs), id.toString()).stream().findFirst()
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Course not found"));
+        try {
+            return jdbc.query("""
+                    SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,c.material_link,
+                           cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
+                    WHERE c.id=? AND c.status='ACTIVE'
+                    """, (rs, row) -> mapCourse(rs), id.toString()).stream().findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Course not found"));
+        } catch (ResponseStatusException notFound) {
+            throw notFound;
+        } catch (Exception ex) {
+            return jdbc.query("""
+                    SELECT c.id,c.code,c.name,c.credits,c.description,c.objectives,c.learning_outcomes,NULL AS material_link,
+                           cat.name AS category_name FROM courses c JOIN course_categories cat ON cat.id=c.category_id
+                    WHERE c.id=? AND c.status='ACTIVE'
+                    """, (rs, row) -> mapCourse(rs), id.toString()).stream().findFirst()
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Course not found"));
+        }
     }
 
     public List<Prerequisite> prerequisites(UUID courseId) {
@@ -282,7 +302,7 @@ public class StudentAcademicService {
     private Course mapCourse(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new Course(rs.getString("id"), rs.getString("code"), rs.getString("name"),
                 rs.getInt("credits"), rs.getString("category_name"), rs.getString("description"),
-                rs.getString("objectives"), rs.getString("learning_outcomes"));
+                rs.getString("objectives"), rs.getString("learning_outcomes"), rs.getString("material_link"));
     }
 
     public record Profile(String id, String fullName, String email, String phone, String accountStatus,
@@ -297,7 +317,12 @@ public class StudentAcademicService {
     public record Progress(int requiredCredits, int earnedCredits, int curriculumCourses,
             BigDecimal currentGpa, int completedCourses, List<SemesterSummary> semesters) {}
     public record Course(String id, String code, String name, int credits, String category,
-            String description, String objectives, String learningOutcomes) {}
+            String description, String objectives, String learningOutcomes, String materialLink) {
+        public Course(String id, String code, String name, int credits, String category,
+                String description, String objectives, String learningOutcomes) {
+            this(id, code, name, credits, category, description, objectives, learningOutcomes, null);
+        }
+    }
     public record CoursePage(List<Course> items, int page, int size, long totalElements, long totalPages) {}
     public record Prerequisite(String id, String courseCode, String courseName, int groupNo,
             String type, BigDecimal minimumScore) {}
