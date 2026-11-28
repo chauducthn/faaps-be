@@ -38,13 +38,18 @@ final class StudentRoadmapPlanner {
     private static final int LOOKAHEAD = 2;
 
     private static final Set<String> CODING_PREFIXES = Set.of("PRF", "PRO", "PRJ", "PRN", "PRM", "CSD", "DBI",
-            "SWP", "SWT", "SWE", "SWR", "SWD", "SWM", "WED", "WEB", "LAB", "IOT", "AIL", "AIP", "DAP", "DPL", "CPV",
-            "MAD", "JPD");
-    private static final Set<String> MATH_PREFIXES = Set.of("MAE", "MAS", "MAI", "MAA", "MAC", "MAT");
+            "SWT", "SWE", "WED", "WEB", "LAB", "AIL", "AIP", "DAP", "DPL", "CPV", "MMA", "PRU", "JIS", "JIT", "WDP");
+    private static final Set<String> MATH_PREFIXES = Set.of("MAE", "MAS", "MAI", "MAA", "MAC", "MAT", "MAD");
     private static final Set<String> LANGUAGE_PREFIXES = Set.of("ENT", "ENW", "ENM", "TRS", "JPD", "JPS",
-            "KOR", "CHN", "VOV", "EAP", "EAW");
-    private static final Set<String> THEORY_PREFIXES = Set.of("MLN", "VNR", "HCM", "PHE", "SSL", "SSG", "SSC",
-            "OBE", "ECO", "ACC", "MKT", "LAW", "ITE", "NWC", "OSG", "CEA", "SEC", "IAO");
+            "KOR", "CHN", "EAP", "EAW", "PEN");
+    private static final Set<String> HARDWARE_PREFIXES = Set.of("DCD", "MIP", "ACD", "ECI", "EEA", "ESD", "IOT",
+            "CEA", "PHY", "ELE");
+    private static final Set<String> PROJECT_PREFIXES = Set.of("EXE", "PMG", "SWP", "SWR", "SWD", "SWM", "SSG",
+            "WDU", "SSL", "OBE");
+    private static final Set<String> POLITICS_PREFIXES = Set.of("MLN", "VNR", "HCM", "PHE");
+    private static final Set<String> THEORY_PREFIXES = Set.of("SSC", "ECO", "ACC", "MKT", "LAW", "ITE", "NWC",
+            "OSG", "SEC", "IAO", "CSI");
+    private static final Set<String> SPORT_PREFIXES = Set.of("VOV", "PES", "TMI", "OTP");
 
     private StudentRoadmapPlanner() {}
 
@@ -271,8 +276,13 @@ final class StudentRoadmapPlanner {
             reasons.add(course.lastScore() == null ? "Retake: you did not pass this course yet."
                     : String.format(Locale.ROOT, "Retake: last score %.1f.", course.lastScore()));
         }
-        reasons.add(course.mandatory() ? "Mandatory course of your curriculum (semester " + course.curriculumSemester()
-                + ")." : "Elective that counts toward your specialization.");
+        if (isSlot(course)) {
+            reasons.add("Elective slot of your curriculum (semester " + course.curriculumSemester()
+                    + "): pick the course for it in Curriculum Courses, e.g. the capstone project.");
+        } else {
+            reasons.add(course.mandatory() ? "Mandatory course of your curriculum (semester "
+                    + course.curriculumSemester() + ")." : "Elective that counts toward your specialization.");
+        }
         if (unlockCount > 0) {
             reasons.add("Prerequisite for " + unlockCount + (unlockCount == 1 ? " later course." : " later courses."));
         }
@@ -292,13 +302,26 @@ final class StudentRoadmapPlanner {
         } else if (isCapstone(course)) {
             tip = "Form your team early, freeze the scope by week 2 and demo working software every sprint.";
         } else if (CODING_PREFIXES.contains(prefix)) {
-            tip = "Code a little every day, finish each lab before the deadline and keep your work in Git.";
+            tip = "Code every day: redo each lab without looking at the sample, push to Git, and practise the PE "
+                    + "(practical exam) format under time limits.";
+        } else if (HARDWARE_PREFIXES.contains(prefix)) {
+            tip = "Rebuild every circuit or lab yourself, keep a lab notebook, and simulate (Proteus, Logisim) before "
+                    + "each lab session.";
         } else if (MATH_PREFIXES.contains(prefix)) {
-            tip = "Solve problem sets every week and redo past progress tests under time limits.";
+            tip = "Solve a problem set each week and redo past progress tests under time limits; formulas on one sheet.";
         } else if (LANGUAGE_PREFIXES.contains(prefix)) {
-            tip = "Practice 20 minutes a day and speak or write in every class; attendance counts heavily.";
+            tip = "Practise 20 minutes a day (vocabulary app + speaking); attendance and in-class speaking weigh a lot.";
+        } else if (PROJECT_PREFIXES.contains(prefix)) {
+            tip = "Meet your team every week, keep the deliverables (backlog, report, slides) up to date, and rehearse "
+                    + "each presentation: they make most of the grade.";
+        } else if (POLITICS_PREFIXES.contains(prefix)) {
+            tip = "One mind map per chapter, do the online quizzes, and review with past multiple-choice finals.";
+        } else if (SPORT_PREFIXES.contains(prefix)) {
+            tip = "Attend every session; the grade comes from attendance and the practical test.";
         } else if (THEORY_PREFIXES.contains(prefix)) {
-            tip = "Keep short notes per lesson, review them weekly and prepare group presentations early.";
+            tip = "Summarise each lesson in short notes, review weekly, and practise past exam questions.";
+        } else if (isSlot(course)) {
+            tip = "Pick the course for this slot first (Curriculum Courses), then plan it like a project course.";
         } else {
             tip = "Review the slides after each class, keep attendance above 80% and start assignments in week 1.";
         }
@@ -426,6 +449,12 @@ final class StudentRoadmapPlanner {
         }
         String upper = code.strip().toUpperCase(Locale.ROOT);
         return upper.length() >= 3 ? upper.substring(0, 3) : upper;
+    }
+
+    /** A curriculum placeholder the student still has to choose a course for (e.g. SE_GRA_ELE, XX_COM*2). */
+    static boolean isSlot(PlannerCourse course) {
+        String code = course.code() == null ? "" : course.code().toUpperCase(Locale.ROOT);
+        return code.contains("*") || code.endsWith("_ELE") || code.contains("_ELE_") || code.contains("_COM");
     }
 
     static boolean isOjt(PlannerCourse course) {

@@ -87,7 +87,7 @@ class StudentRoadmapService {
         if (!state.inProgressCourseIds().isEmpty()) {
             int count = state.inProgressCourseIds().size();
             warnings.add(0, count + (count == 1 ? " course is" : " courses are")
-                    + " still in progress and treated as passed. Import your transcript again once grades are out.");
+                    + " in progress: the plan gives each a target score. Import your transcript again once grades are out.");
         }
         if (state.curriculumId() == null) {
             warnings.add(0, "Choose your curriculum first; the plan is built from its courses.");
@@ -102,6 +102,7 @@ class StudentRoadmapService {
                 buildDescription(input, result.goalCheck().projectedGraduationTerm()),
                 LocalDateTime.now().format(ISO_DT), "RULE_BASED", null, result.semesters().size(), totalCredits,
                 result.semesters(), result.goalCheck(), warnings, result.studyMethods());
+        roadmap = scored(studentId, roadmap);
         putVersion(studentId, StudentRoadmapVersionStore.SYSTEM, roadmap, null, false);
         return roadmap;
     }
@@ -136,10 +137,10 @@ class StudentRoadmapService {
                 active = v.kind();
             }
             switch (v.kind()) {
-                case StudentRoadmapVersionStore.SYSTEM -> system = v.roadmap();
-                case StudentRoadmapVersionStore.AI -> ai = v.roadmap();
+                case StudentRoadmapVersionStore.SYSTEM -> system = scored(studentId, v.roadmap());
+                case StudentRoadmapVersionStore.AI -> ai = scored(studentId, v.roadmap());
                 case StudentRoadmapVersionStore.CUSTOM -> {
-                    custom = v.roadmap();
+                    custom = scored(studentId, v.roadmap());
                     customBasedOn = v.basedOn();
                 }
                 default -> { }
@@ -208,6 +209,7 @@ class StudentRoadmapService {
                 arranged.semesters().stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
                 arranged.semesters(), arranged.goalCheck(), warnings,
                 proposal.advice().isEmpty() ? system.studyMethods() : proposal.advice());
+        roadmap = scored(studentId, roadmap);
         putVersion(studentId, StudentRoadmapVersionStore.AI, roadmap, null, false);
         return roadmap;
     }
@@ -248,8 +250,69 @@ class StudentRoadmapService {
                 + " version.", LocalDateTime.now().format(ISO_DT), "CUSTOM", null, arranged.semesters().size(),
                 arranged.semesters().stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
                 arranged.semesters(), arranged.goalCheck(), arranged.notes(), base.roadmap().studyMethods());
+        roadmap = scored(studentId, roadmap);
         putVersion(studentId, StudentRoadmapVersionStore.CUSTOM, roadmap, origin, true);
         return roadmap;
+    }
+
+    /** What moving some courses would give, without saving anything; applied later with {@link #saveCustom}. */
+    record MovePreview(String basedOn, SaveCustomRoadmapDto request, List<RoadmapSemesterDto> semesters,
+            vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapGoalCheckDto goalCheck, List<String> warnings,
+            List<String> changes, List<String> ignored) {}
+
+    /**
+     * Moves courses (by code) of the roadmap the student follows to other terms, the way the custom editor does:
+     * the placement is kept and every broken rule (prerequisites, credit limit, OJT) comes back as a warning.
+     */
+    MovePreview previewMoves(UUID studentId, Map<String, String> termByCourseCode) {
+        String basedOn = versions.activeKind(studentId);
+        StudentRoadmapVersionStore.Version base = basedOn == null ? null : versions.find(studentId, basedOn);
+        if (base == null) {
+            basedOn = StudentRoadmapVersionStore.SYSTEM;
+            base = versions.find(studentId, basedOn);
+        }
+        if (base == null) {
+            throw new IllegalStateException("The student has no roadmap yet: generate one on the Study Journey page.");
+        }
+        Map<String, String> termById = new java.util.LinkedHashMap<>();
+        Map<String, RoadmapCourseDto> byCode = new HashMap<>();
+        for (RoadmapSemesterDto semester : base.roadmap().semesters()) {
+            for (RoadmapCourseDto course : semester.courses()) {
+                if (course.courseId() != null && !"PASSED".equalsIgnoreCase(course.status())) {
+                    termById.put(course.courseId(), semester.semesterCode());
+                    byCode.put(course.courseCode().toUpperCase(Locale.ROOT), course);
+                }
+            }
+        }
+        List<String> changes = new ArrayList<>();
+        List<String> ignored = new ArrayList<>();
+        termByCourseCode.forEach((code, term) -> {
+            RoadmapCourseDto course = code == null ? null : byCode.get(code.strip().toUpperCase(Locale.ROOT));
+            String target = StudentRoadmapPlanner.normalizeTerm(term);
+            if (course == null) {
+                ignored.add(code + " is not a remaining course of the roadmap");
+            } else if (target == null) {
+                ignored.add(code + ": \"" + term + "\" is not a term code like SP2027");
+            } else if (!target.equals(termById.get(course.courseId()))) {
+                changes.add(course.courseCode() + " " + course.courseName() + ": "
+                        + termById.get(course.courseId()) + " -> " + target);
+                termById.put(course.courseId(), target);
+            }
+        });
+        Map<String, List<String>> idsByTerm = new java.util.TreeMap<>((a, b) -> Integer.compare(
+                StudentRoadmapArranger.indexOf("SP2000", a, 0), StudentRoadmapArranger.indexOf("SP2000", b, 0)));
+        termById.forEach((id, term) -> idsByTerm.computeIfAbsent(term, k -> new ArrayList<>()).add(id));
+        List<CustomRoadmapTermDto> terms = new ArrayList<>();
+        idsByTerm.forEach((term, ids) -> terms.add(new CustomRoadmapTermDto(term, ids)));
+        SaveCustomRoadmapDto request = new SaveCustomRoadmapDto(basedOn, terms);
+
+        StudentAcademicState state = store.academicState(studentId);
+        Set<String> satisfied = new HashSet<>(state.satisfiedCourseIds());
+        satisfied.addAll(state.inProgressCourseIds());
+        StudentRoadmapArranger.Result arranged = StudentRoadmapArranger.arrange(base.roadmap(), termById, Map.of(),
+                Map.of(), store.openCourses(state), satisfied, defaultMaxCredits(), StudentRoadmapArranger.Mode.KEEP);
+        return new MovePreview(basedOn, request, arranged.semesters(), arranged.goalCheck(), arranged.notes(),
+                changes, ignored);
     }
 
     /** Makes {@code kind} the version the student follows. */
@@ -280,7 +343,24 @@ class StudentRoadmapService {
     private static StudyRoadmapDto withNewId(StudyRoadmapDto r) {
         return new StudyRoadmapDto(UUID.randomUUID().toString(), r.studentId(), r.title(), r.summary(),
                 r.generatedAt(), r.modelName(), r.confidenceScore(), r.totalSemesters(), r.totalCredits(),
-                r.semesters(), r.goalCheck(), r.warnings(), r.studyMethods());
+                r.semesters(), r.goalCheck(), r.warnings(), r.studyMethods(), r.completedTerms(), r.currentTerm());
+    }
+
+    /**
+     * Adds the score targets, the term GPAs and the transcript terms. Runs on every save and every read, so the
+     * board always reflects the latest imported transcript and the goal the plan was built for.
+     */
+    private StudyRoadmapDto scored(UUID studentId, StudyRoadmapDto roadmap) {
+        if (roadmap == null) {
+            return null;
+        }
+        Double target = roadmap.goalCheck() == null ? null : roadmap.goalCheck().targetGpa();
+        try {
+            return StudentRoadmapScoring.enrich(roadmap, store.transcript(studentId), target,
+                    store.curriculumSemesterByCourse(store.academicState(studentId)));
+        } catch (RuntimeException ex) {
+            return roadmap;
+        }
     }
 
     /**

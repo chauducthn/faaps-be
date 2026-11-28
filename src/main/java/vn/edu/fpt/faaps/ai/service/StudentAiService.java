@@ -2,7 +2,6 @@ package vn.edu.fpt.faaps.ai.service;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,13 +16,22 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.*;
 
 @Service
 public class StudentAiService {
-    private static final DateTimeFormatter ISO_DT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+    private static final String PROPOSAL_ONLY_REPLY = """
+            Mình đã chuẩn bị đề xuất thay đổi lộ trình bên dưới. Hãy xem các thay đổi và cảnh báo, rồi bấm \
+            **Apply to my roadmap** nếu bạn đồng ý (lộ trình chỉ thay đổi khi bạn bấm).""";
+    private static final String WEB_SEARCH_NOTE = """
+            The student is asking for study materials. Use Google Search to find good external resources too \
+            (textbooks, free courses, videos, practice sites, official docs) that match this course and level, \
+            and say briefly why each one helps. Prefer well-known, free or official sources.
+            """;
     private final JdbcTemplate jdbc;
     private final StudentRoadmapService roadmaps;
     private final StudentAiChatSupport chatSupport;
     private final AiAcademicContextBuilder contextBuilder;
     private final StudentAiGenerationHelper generator;
     private final StudentAiAttachmentHelper attachments;
+    private final AiCourseResources resources;
+    private final AiAdvisorTools tools;
 
     @Autowired
     public StudentAiService(JdbcTemplate jdbc, GeminiGateway gemini, AiSecretStore secretStore,
@@ -35,6 +43,8 @@ public class StudentAiService {
         this.contextBuilder = new AiAcademicContextBuilder(jdbc);
         this.generator = new StudentAiGenerationHelper(gemini, secretStore);
         this.attachments = new StudentAiAttachmentHelper(transcriptImport, visionClient);
+        this.resources = new AiCourseResources(jdbc);
+        this.tools = new AiAdvisorTools(jdbc, roadmaps, new AiKnowledgeStore(jdbc));
     }
 
     public StudentAiService(JdbcTemplate jdbc, GeminiGateway gemini, AiSecretStore secretStore) {
@@ -62,8 +72,8 @@ public class StudentAiService {
             return new AiConversationDto(
                     rs.getString("id"), rs.getString("user_id"), rs.getString("title"),
                     rs.getString("status"), rs.getInt("msg_count"),
-                    lastMsg != null ? lastMsg.toLocalDateTime().format(ISO_DT) : null,
-                    created != null ? created.toLocalDateTime().format(ISO_DT) : LocalDateTime.now().format(ISO_DT));
+                    lastMsg != null ? StudentAiChatSupport.iso(lastMsg) : null,
+                    StudentAiChatSupport.iso(created));
         }, studentId.toString());
     }
 
@@ -72,11 +82,12 @@ public class StudentAiService {
         String id = UUID.randomUUID().toString();
         String title = dto != null && dto.title() != null && !dto.title().isBlank()
                 ? dto.title().strip() : "New Advising Chat";
+        Timestamp nowTs = Timestamp.valueOf(LocalDateTime.now());
         jdbc.update("""
                 INSERT INTO ai_conversations (id, user_id, title, status, last_message_at, created_at)
-                VALUES (?, ?, ?, 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                """, id, studentId.toString(), title);
-        String now = LocalDateTime.now().format(ISO_DT);
+                VALUES (?, ?, ?, 'ACTIVE', ?, ?)
+                """, id, studentId.toString(), title, nowTs, nowTs);
+        String now = StudentAiChatSupport.iso(nowTs);
         return new AiConversationDto(id, studentId.toString(), title, "ACTIVE", 0, now, now);
     }
 
@@ -87,6 +98,8 @@ public class StudentAiService {
                        is_fallback, confidence_score, ai_configuration_id, was_helpful, feedback, created_at
                 FROM ai_messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC
                 """, (rs, rowNum) -> chatSupport.mapMessage(rs), conversationId.toString());
+        var attachmentsByMessage = resources.loadFor(conversationId.toString());
+        var proposalsByMessage = tools.loadFor(conversationId.toString());
         for (int i = 0; i < messages.size(); i++) {
             AiChatMessageDto msg = messages.get(i);
             if ("ASSISTANT".equalsIgnoreCase(msg.sender())) {
@@ -94,7 +107,9 @@ public class StudentAiService {
                         msg.id(), msg.conversationId(), msg.sender(), msg.content(), msg.questionCategory(),
                         msg.isUnsupported(), msg.isFallback(), msg.confidenceScore(), msg.aiConfigurationId(),
                         chatSupport.getMessageSources(UUID.fromString(msg.id())),
-                        msg.wasHelpful(), msg.feedback(), msg.createdAt()));
+                        msg.wasHelpful(), msg.feedback(), msg.createdAt(),
+                        attachmentsByMessage.getOrDefault(msg.id(), List.of()),
+                        proposalsByMessage.get(msg.id())));
             }
         }
         return messages;
@@ -123,14 +138,15 @@ public class StudentAiService {
                 : (text.isEmpty() ? "[Attached: " + attachment.fileName() + "]"
                         : "[Attached: " + attachment.fileName() + "]\n" + text);
         var activeConfigs = chatSupport.getActiveChatConfigs();
-        int memoryLimit = activeConfigs.isEmpty() || activeConfigs.get(0).retrievalTopK() == null
-                ? 12 : activeConfigs.get(0).retrievalTopK();
-        List<GeminiGateway.Turn> history = contextBuilder.loadConversationMemory(conversationId, memoryLimit);
-        String academicContext = contextBuilder.buildStudentContext(studentId, storedUserContent)
+        List<GeminiGateway.Turn> history = contextBuilder.loadConversationMemory(conversationId);
+        var courseResources = resources.find(studentId, text);
+        String academicContext = contextBuilder.buildStudentContext(studentId, conversationId, storedUserContent)
+                + AiCourseResources.toContext(courseResources)
                 + (attachment != null ? attachment.extraContext() : "");
 
         String userMsgId = UUID.randomUUID().toString();
-        Timestamp nowTs = Timestamp.valueOf(LocalDateTime.now());
+        // Whole seconds: the column has no fractions and MySQL would round them, which could put the reply first.
+        Timestamp nowTs = Timestamp.valueOf(LocalDateTime.now().withNano(0));
         String category = chatSupport.classifyQuestion(storedUserContent);
         jdbc.update("""
                 INSERT INTO ai_messages (id, conversation_id, sender, content, question_category, is_unsupported,
@@ -142,29 +158,61 @@ public class StudentAiService {
 
         String assistantMsgId = UUID.randomUUID().toString();
         long started = System.nanoTime();
-        var outcome = generator.generateWithFallback(activeConfigs, academicContext, history, storedUserContent);
+        boolean webSearch = AiCourseResources.asksForResources(text);
+        if (webSearch) {
+            academicContext += WEB_SEARCH_NOTE;
+        }
+        academicContext += tools.proposalStatusContext(studentId);
+        AiAdvisorTools.Session toolSession = tools.session(studentId, conversationId, assistantMsgId);
+        var outcome = generator.generateWithFallback(activeConfigs, academicContext, history, storedUserContent,
+                webSearch, toolSession);
+        if (!outcome.reply().fallback()) {
+            courseResources = new java.util.ArrayList<>(courseResources);
+            courseResources.addAll(AiCourseResources.fromWeb(outcome.reply().web()));
+        }
         int latencyMs = (int) Math.min(Integer.MAX_VALUE, (System.nanoTime() - started) / 1_000_000);
         boolean usedActionFallback = outcome.reply().fallback()
                 && attachment != null && attachment.directFallbackReply() != null;
-        String answerContent = usedActionFallback
-                ? attachment.directFallbackReply() : generator.resolveAnswerContent(outcome.reply(), outcome.config());
-        boolean isFallback = outcome.reply().fallback() && !usedActionFallback;
+        // The proposal was prepared before the follow-up call failed: the card is the useful part of the answer.
+        boolean proposalOnly = outcome.reply().fallback() && !usedActionFallback && toolSession.proposal() != null;
+        String answerContent = usedActionFallback ? attachment.directFallbackReply()
+                : proposalOnly ? PROPOSAL_ONLY_REPLY
+                : generator.resolveAnswerContent(outcome.reply(), outcome.config());
+        boolean isFallback = outcome.reply().fallback() && !usedActionFallback && !proposalOnly;
         String configId = outcome.config() != null ? outcome.config().id() : null;
+        // Same clock as the student's message (never the database's), and at least a second later,
+        // so the reply always sorts after it.
+        Timestamp replyTs = Timestamp.valueOf(LocalDateTime.now().withNano(0));
+        if (replyTs.getTime() < nowTs.getTime() + 1000) {
+            replyTs = new Timestamp(nowTs.getTime() + 1000);
+        }
 
         jdbc.update("""
                 INSERT INTO ai_messages (id, conversation_id, sender, content, question_category, is_unsupported,
                                          is_fallback, confidence_score, ai_configuration_id, created_at)
-                VALUES (?, ?, 'ASSISTANT', ?, ?, FALSE, ?, NULL, ?, CURRENT_TIMESTAMP)
-                """, assistantMsgId, conversationId.toString(), answerContent, category, isFallback, configId);
+                VALUES (?, ?, 'ASSISTANT', ?, ?, FALSE, ?, NULL, ?, ?)
+                """, assistantMsgId, conversationId.toString(), answerContent, category, isFallback, configId,
+                replyTs);
         chatSupport.logAiUsage(studentId, assistantMsgId, configId, outcome.reply(), latencyMs);
+        resources.save(assistantMsgId, courseResources);
 
         AiChatMessageDto userMsg = new AiChatMessageDto(userMsgId, conversationId.toString(), "USER",
                 storedUserContent, category, false, false, null, null, List.of(), null, null,
-                nowTs.toLocalDateTime().format(ISO_DT));
+                StudentAiChatSupport.iso(nowTs));
         AiChatMessageDto assistantMsg = new AiChatMessageDto(assistantMsgId, conversationId.toString(), "ASSISTANT",
                 answerContent, category, false, isFallback, null, configId, List.of(), null, null,
-                LocalDateTime.now().format(ISO_DT));
+                StudentAiChatSupport.iso(replyTs), courseResources, toolSession.proposal());
         return new SendAiMessageResultDto(userMsg, assistantMsg);
+    }
+
+    @Transactional
+    public AiPlanProposalDto applyProposal(UUID studentId, String proposalId) {
+        return tools.apply(studentId, proposalId);
+    }
+
+    @Transactional
+    public AiPlanProposalDto dismissProposal(UUID studentId, String proposalId) {
+        return tools.dismiss(studentId, proposalId);
     }
 
     @Transactional

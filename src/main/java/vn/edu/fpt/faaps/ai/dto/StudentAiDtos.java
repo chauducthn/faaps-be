@@ -42,7 +42,51 @@ public class StudentAiDtos {
             List<AiChatSourceDto> sources,
             Boolean wasHelpful,
             String feedback,
-            String createdAt
+            String createdAt,
+            List<AiChatAttachmentDto> attachments,
+            /** A roadmap change the advisor proposed in this answer; applied only when the student confirms. */
+            AiPlanProposalDto proposal
+    ) {
+        public AiChatMessageDto(String id, String conversationId, String sender, String content,
+                String questionCategory, boolean isUnsupported, boolean isFallback, Double confidenceScore,
+                String aiConfigurationId, List<AiChatSourceDto> sources, Boolean wasHelpful, String feedback,
+                String createdAt, List<AiChatAttachmentDto> attachments) {
+            this(id, conversationId, sender, content, questionCategory, isUnsupported, isFallback, confidenceScore,
+                    aiConfigurationId, sources, wasHelpful, feedback, createdAt, attachments, null);
+        }
+
+        public AiChatMessageDto(String id, String conversationId, String sender, String content,
+                String questionCategory, boolean isUnsupported, boolean isFallback, Double confidenceScore,
+                String aiConfigurationId, List<AiChatSourceDto> sources, Boolean wasHelpful, String feedback,
+                String createdAt) {
+            this(id, conversationId, sender, content, questionCategory, isUnsupported, isFallback, confidenceScore,
+                    aiConfigurationId, sources, wasHelpful, feedback, createdAt, List.of(), null);
+        }
+    }
+
+    /** A roadmap change the AI advisor prepared: PENDING until the student applies or dismisses it. */
+    public record AiPlanProposalDto(
+            String id,
+            String status,
+            String summary,
+            List<String> changes,
+            List<String> warnings,
+            List<AiProposalTermDto> terms,
+            String projectedGraduationTerm
+    ) {}
+
+    public record AiProposalTermDto(String semesterCode, int totalCredits, List<String> courses) {}
+
+    /**
+     * A link the advisor attaches to an answer: a course syllabus, a resource from the student's learning plan,
+     * a document, or a FAAPS page. Only real links from the database or the app, never URLs the model wrote.
+     */
+    public record AiChatAttachmentDto(
+            String kind,
+            String title,
+            String url,
+            String description,
+            String courseCode
     ) {}
 
     public record SendAiMessageDto(
@@ -85,13 +129,29 @@ public class StudentAiDtos {
             /** True when the student failed this course before and has to retake it. */
             boolean retake,
             /** How to study this course, picked from its kind (coding, maths, language, OJT, capstone...). */
-            String studyTip
+            String studyTip,
+            /** Score to aim for (10-point scale) so the target GPA is reached; null when it cannot be computed. */
+            Double targetScore,
+            /** The student's usual score in courses of this kind, from the transcript. */
+            Double expectedScore
     ) {
         public RoadmapCourseDto(String courseId, String courseCode, String courseName, int credits,
                 String categoryName, boolean isMandatory, String priority, String status, String reason,
                 List<String> prerequisites) {
             this(courseId, courseCode, courseName, credits, categoryName, isMandatory, priority, status, reason,
-                    prerequisites, false, null);
+                    prerequisites, false, null, null, null);
+        }
+
+        public RoadmapCourseDto(String courseId, String courseCode, String courseName, int credits,
+                String categoryName, boolean isMandatory, String priority, String status, String reason,
+                List<String> prerequisites, boolean retake, String studyTip) {
+            this(courseId, courseCode, courseName, credits, categoryName, isMandatory, priority, status, reason,
+                    prerequisites, retake, studyTip, null, null);
+        }
+
+        public RoadmapCourseDto withScores(Double target, Double expected) {
+            return new RoadmapCourseDto(courseId, courseCode, courseName, credits, categoryName, isMandatory,
+                    priority, status, reason, prerequisites, retake, studyTip, target, expected);
         }
     }
 
@@ -104,13 +164,65 @@ public class StudentAiDtos {
             List<RoadmapCourseDto> courses,
             String note,
             /** The study method suggested for this term as a whole. */
-            String studyMethod
+            String studyMethod,
+            /** Credit-weighted average of the course targets of this term. */
+            Double targetGpa,
+            /** Cumulative GPA after this term if every target is met. */
+            Double projectedCumulativeGpa,
+            /** Curriculum semester(s) the courses belong to: "Sem 7", "Sem 7–8", "Prep". */
+            String semesterLabel
     ) {
         public RoadmapSemesterDto(int semesterNumber, String semesterCode, String title, int totalCredits,
                 String status, List<RoadmapCourseDto> courses, String note) {
-            this(semesterNumber, semesterCode, title, totalCredits, status, courses, note, null);
+            this(semesterNumber, semesterCode, title, totalCredits, status, courses, note, null, null, null, null);
+        }
+
+        public RoadmapSemesterDto(int semesterNumber, String semesterCode, String title, int totalCredits,
+                String status, List<RoadmapCourseDto> courses, String note, String studyMethod) {
+            this(semesterNumber, semesterCode, title, totalCredits, status, courses, note, studyMethod, null, null,
+                    null);
         }
     }
+
+    /** A course already in the transcript (passed, failed or being studied). */
+    public record JourneyCourseDto(
+            String courseCode,
+            String courseName,
+            int credits,
+            Double score,
+            /** PASSED, FAILED, EXEMPTED or IN_PROGRESS. */
+            String status,
+            /** For a course in progress: the score to aim for. */
+            Double targetScore,
+            /** For a course in progress: the student's usual score in this kind of course. */
+            Double expectedScore,
+            String studyTip,
+            /** For a finished course: how it went and what to do about it (retake, improve, build on it). */
+            String review,
+            /** STRONG, GOOD, OK, IMPROVE, RETAKE or EXEMPT; null for a course in progress. */
+            String reviewTone
+    ) {
+        public JourneyCourseDto(String courseCode, String courseName, int credits, Double score, String status,
+                Double targetScore, Double expectedScore, String studyTip) {
+            this(courseCode, courseName, credits, score, status, targetScore, expectedScore, studyTip, null, null);
+        }
+    }
+
+    /** A term from the transcript: completed, or the one the student is in now. */
+    public record JourneyTermDto(
+            String semesterCode,
+            String title,
+            /** COMPLETED or IN_PROGRESS. */
+            String status,
+            int credits,
+            /** GPA of the graded courses of this term (null while it is in progress). */
+            Double termGpa,
+            /** Cumulative GPA after this term (projected for the term in progress). */
+            Double cumulativeGpa,
+            List<JourneyCourseDto> courses,
+            /** Curriculum semester(s) the courses belong to: "Sem 5", "Sem 7–8", "Prep". */
+            String semesterLabel
+    ) {}
 
     /** How the plan compares with the goals the student set in Study Journey. */
     public record RoadmapGoalCheckDto(
@@ -146,13 +258,25 @@ public class StudentAiDtos {
             /** Things the student should know: deadline risk, unreachable GPA, courses still in progress... */
             List<String> warnings,
             /** General study methods for this student, from their orientation, target GPA and history. */
-            List<String> studyMethods
+            List<String> studyMethods,
+            /** Terms already in the transcript, oldest first. */
+            List<JourneyTermDto> completedTerms,
+            /** The term the student is studying now, with targets for its courses; null when none. */
+            JourneyTermDto currentTerm
     ) {
         public StudyRoadmapDto(String id, String studentId, String title, String summary, String generatedAt,
                 String modelName, Double confidenceScore, int totalSemesters, int totalCredits,
                 List<RoadmapSemesterDto> semesters) {
             this(id, studentId, title, summary, generatedAt, modelName, confidenceScore, totalSemesters,
-                    totalCredits, semesters, null, List.of(), List.of());
+                    totalCredits, semesters, null, List.of(), List.of(), List.of(), null);
+        }
+
+        public StudyRoadmapDto(String id, String studentId, String title, String summary, String generatedAt,
+                String modelName, Double confidenceScore, int totalSemesters, int totalCredits,
+                List<RoadmapSemesterDto> semesters, RoadmapGoalCheckDto goalCheck, List<String> warnings,
+                List<String> studyMethods) {
+            this(id, studentId, title, summary, generatedAt, modelName, confidenceScore, totalSemesters,
+                    totalCredits, semesters, goalCheck, warnings, studyMethods, List.of(), null);
         }
     }
 

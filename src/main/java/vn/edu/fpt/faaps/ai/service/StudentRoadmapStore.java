@@ -19,6 +19,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import vn.edu.fpt.faaps.academic.service.CourseEquivalenceService;
+import vn.edu.fpt.faaps.academic.service.FlmSubjectGroupService;
+import vn.edu.fpt.faaps.academic.service.StudentAcademicService.CurriculumCourse;
+import vn.edu.fpt.faaps.academic.service.StudentFlmPreferencesService;
 import vn.edu.fpt.faaps.academic.service.CurriculumSubstitutionService;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GenerateRoadmapDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapCourseDto;
@@ -34,10 +37,13 @@ final class StudentRoadmapStore {
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private final JdbcTemplate jdbc;
+    private final StudentFlmPreferencesService flm;
     private volatile boolean snapshotTableReady = false;
 
     StudentRoadmapStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        // Built once here: their constructors run DDL, which must not happen inside the generate transaction.
+        this.flm = flmPreferences();
         // Created up front: DDL inside the generate transaction would commit it early on MySQL.
         ensureSnapshotTable();
     }
@@ -50,7 +56,9 @@ final class StudentRoadmapStore {
             Set<String> satisfiedCourseIds,
             Set<String> inProgressCourseIds,
             Map<String, Double> failedLastScore,
-            String latestRecordTerm) {}
+            String latestRecordTerm,
+            UUID studentId,
+            String majorCode) {}
 
     StudyRoadmapDto findCurrent(UUID studentId) {
         List<String[]> plans = jdbc.query("""
@@ -192,7 +200,18 @@ final class StudentRoadmapStore {
         }
         failed.keySet().removeAll(satisfied);
         failed.keySet().removeAll(inProgress);
-        return new StudentAcademicState(curriculumId, gpa, passedCredits, satisfied, inProgress, failed, latestTerm);
+        return new StudentAcademicState(curriculumId, gpa, passedCredits, satisfied, inProgress, failed, latestTerm,
+                studentId, majorCode(id));
+    }
+
+    private String majorCode(String studentId) {
+        try {
+            return jdbc.query("""
+                    SELECT m.code FROM students s JOIN majors m ON m.id = s.major_id WHERE s.user_id = ?
+                    """, (rs, row) -> rs.getString(1), studentId).stream().findFirst().orElse(null);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private List<Map<String, Object>> courseRecords(String studentId) {
@@ -212,6 +231,63 @@ final class StudentRoadmapStore {
         }
     }
 
+    /** The transcript in semester order, for the score targets and the completed terms of the journey. */
+    List<StudentRoadmapScoring.TranscriptRow> transcript(UUID studentId) {
+        try {
+            return jdbc.query("""
+                    SELECT r.course_id, c.code, c.name, c.credits, r.final_score, r.status,
+                           sem.code AS semester_code, sem.name AS semester_name, cat.name AS category_name
+                    FROM student_course_records r
+                    JOIN courses c ON c.id = r.course_id
+                    LEFT JOIN semesters sem ON sem.id = r.semester_id
+                    LEFT JOIN course_categories cat ON cat.id = c.category_id
+                    WHERE r.student_id = ?
+                    ORDER BY sem.start_date, c.code
+                    """, (rs, row) -> new StudentRoadmapScoring.TranscriptRow(rs.getString("course_id"),
+                    rs.getString("code"), rs.getString("name"), rs.getInt("credits"),
+                    rs.getBigDecimal("final_score") == null ? null : rs.getBigDecimal("final_score").doubleValue(),
+                    rs.getString("status"), rs.getString("semester_code"), rs.getString("semester_name"),
+                    rs.getString("category_name")), studentId.toString());
+        } catch (Exception ex) {
+            log.debug("Could not read the transcript for student {}: {}", studentId, ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * Curriculum semester of every course that can fill a curriculum row: the row's own course, the course chosen
+     * for a slot (combo, English track, physical education...) and passed substitutes. Used to label terms the way
+     * the Curriculum page numbers semesters.
+     */
+    Map<String, Integer> curriculumSemesterByCourse(StudentAcademicState state) {
+        Map<String, Integer> result = new HashMap<>();
+        if (state.curriculumId() == null) {
+            return result;
+        }
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("""
+                    SELECT c.id, c.code, c.name, c.credits, cc.semester_number, cc.is_mandatory
+                    FROM curriculum_courses cc JOIN courses c ON c.id = cc.course_id
+                    WHERE cc.curriculum_version_id = ?
+                    """, state.curriculumId());
+            Map<String, List<String>> equivalents = equivalents(state.curriculumId());
+            for (Map<String, Object> row : rows) {
+                int semester = row.get("semester_number") == null ? 0 : ((Number) row.get("semester_number")).intValue();
+                String id = row.get("id").toString();
+                result.putIfAbsent(id, semester);
+                equivalents.getOrDefault(id, List.of()).forEach(e -> result.putIfAbsent(e, semester));
+                for (CurriculumCourse course : resolveSlots(flm, state, row, semester, booleanValue(row.get("is_mandatory")))) {
+                    if (course.courseId() != null) {
+                        result.putIfAbsent(course.courseId(), semester);
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("Could not map curriculum semesters: {}", ex.getMessage());
+        }
+        return result;
+    }
+
     /** Curriculum courses the student still has to take, with prerequisites resolved to course ids. */
     List<PlannerCourse> openCourses(StudentAcademicState state) {
         if (state.curriculumId() == null) {
@@ -228,26 +304,65 @@ final class StudentRoadmapStore {
         Set<String> done = new HashSet<>(state.satisfiedCourseIds());
         done.addAll(state.inProgressCourseIds());
 
+        StudentFlmPreferencesService slots = flm;
+
         List<PlannerCourse> open = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Map<String, Object> row : rows) {
-            String courseId = row.get("id").toString();
-            if (!seen.add(courseId) || done.contains(courseId)) {
+            String slotId = row.get("id").toString();
+            // The curriculum row itself is done (the student passed the slot course or a substitute of it).
+            if (isDone(slotId, done, equivalents)) {
                 continue;
             }
-            if (equivalents.getOrDefault(courseId, List.of()).stream().anyMatch(done::contains)) {
-                continue;
+            int semester = row.get("semester_number") == null ? 0 : ((Number) row.get("semester_number")).intValue();
+            boolean mandatory = booleanValue(row.get("is_mandatory"));
+            String category = (String) row.get("category_name");
+            // FLM slot rows (PEN, PHE_COM*n, <MAJOR>_COM*n, TMI_ELE...) are placeholders, not courses: replace
+            // them with the courses the student chose (English track, physical education, combo, instrument).
+            for (CurriculumCourse course : resolveSlots(slots, state, row, semester, mandatory)) {
+                String courseId = course.courseId();
+                if (courseId == null || !seen.add(courseId) || isDone(courseId, done, equivalents)) {
+                    continue;
+                }
+                Double lastScore = state.failedLastScore().get(courseId);
+                boolean retake = state.failedLastScore().containsKey(courseId);
+                Prerequisites prerequisites = prerequisites(courseId);
+                boolean resolvedSlot = !courseId.equals(slotId);
+                open.add(new PlannerCourse(courseId, course.code(), course.name(), course.credits(),
+                        resolvedSlot && course.groupName() != null ? course.groupName() : category,
+                        mandatory, semester, retake, lastScore, prerequisites.groups(), prerequisites.codes()));
             }
-            Double lastScore = state.failedLastScore().get(courseId);
-            boolean retake = state.failedLastScore().containsKey(courseId);
-            Prerequisites prerequisites = prerequisites(courseId);
-            open.add(new PlannerCourse(courseId, (String) row.get("code"), (String) row.get("name"),
-                    ((Number) row.getOrDefault("credits", 3)).intValue(), (String) row.get("category_name"),
-                    booleanValue(row.get("is_mandatory")),
-                    row.get("semester_number") == null ? 0 : ((Number) row.get("semester_number")).intValue(),
-                    retake, lastScore, prerequisites.groups(), prerequisites.codes()));
         }
         return open;
+    }
+
+    private static boolean isDone(String courseId, Set<String> done, Map<String, List<String>> equivalents) {
+        return done.contains(courseId) || equivalents.getOrDefault(courseId, List.of()).stream().anyMatch(done::contains);
+    }
+
+    private List<CurriculumCourse> resolveSlots(StudentFlmPreferencesService slots, StudentAcademicState state,
+            Map<String, Object> row, int semester, boolean mandatory) {
+        CurriculumCourse raw = new CurriculumCourse(row.get("id").toString(), (String) row.get("code"),
+                (String) row.get("name"), ((Number) row.getOrDefault("credits", 3)).intValue(), semester, mandatory,
+                null);
+        if (slots == null || state.studentId() == null) {
+            return List.of(raw);
+        }
+        try {
+            return slots.apply(state.studentId(), state.majorCode(), List.of(raw));
+        } catch (Exception ex) {
+            log.debug("Could not resolve curriculum slot {}: {}", raw.code(), ex.getMessage());
+            return List.of(raw);
+        }
+    }
+
+    private StudentFlmPreferencesService flmPreferences() {
+        try {
+            return new StudentFlmPreferencesService(jdbc, new FlmSubjectGroupService(jdbc));
+        } catch (Exception ex) {
+            log.debug("FLM preferences unavailable: {}", ex.getMessage());
+            return null;
+        }
     }
 
     /** Courses whose equivalents (a passed substitute) should also count as done. */

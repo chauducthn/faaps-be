@@ -12,6 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -20,8 +22,17 @@ import org.springframework.stereotype.Component;
 @Component
 public class GeminiGateway {
 
+    private static final Logger log = LoggerFactory.getLogger(GeminiGateway.class);
+
     private static final URI GEMINI_BASE = URI.create("https://generativelanguage.googleapis.com/v1beta/models/");
     private static final URI OPENROUTER_URL = URI.create("https://openrouter.ai/api/v1/chat/completions");
+
+    /**
+     * Fallback used when the configured model is missing or has been retired by Google.
+     * Google periodically drops model ids (for example the whole gemini-2.x line), which used to
+     * surface only as a bare "HTTP 404" and left every chat request on the fallback message.
+     */
+    private static final String GEMINI_FALLBACK_MODEL = "gemini-3-flash-preview";
 
     private final HttpClient client;
     private final ObjectMapper json;
@@ -56,9 +67,44 @@ public class GeminiGateway {
         return generate(new Request("GEMINI", model, null, systemPrompt, List.of(), question, null, null, 30));
     }
 
+    /**
+     * Live traffic (chat, roadmap). A Gemini model that Google no longer serves (HTTP 404) is retried once with
+     * {@link #GEMINI_FALLBACK_MODEL}, so a stale configuration does not break every student request.
+     */
     Reply generate(Request req) {
+        return generate(req, true);
+    }
+
+    /** Admin "Test connection": calls exactly the configured model, so a retired model is reported, not hidden. */
+    Reply generateExact(Request req) {
+        return generate(req, false);
+    }
+
+    private Reply generate(Request req, boolean retryRetiredModel) {
         String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
-        return "OPENROUTER".equals(provider) ? callOpenRouter(req) : callGemini(req);
+        if ("OPENROUTER".equals(provider)) {
+            return callOpenRouter(req);
+        }
+        String model = resolveGeminiModel(req.model());
+        Reply reply = callGemini(req, model);
+        if (req.webSearch() && reply.fallback() && reply.httpStatus() != 404 && reply.httpStatus() != 401
+                && reply.httpStatus() != 403) {
+            // Google Search grounding can be refused (quota, model without the tool): answer without it.
+            log.warn("Gemini call with Google Search failed ({}); retrying without web search.", reply.errorMessage());
+            Request plain = req.withoutWebSearch();
+            reply = callGemini(plain, model);
+            return recover(reply, model, retryRetiredModel, m -> callGemini(plain, m));
+        }
+        if (!reply.rateLimited() && reply.httpStatus() != 404) {
+            return reply;
+        }
+        return recover(reply, model, retryRetiredModel, m -> callGemini(req, m));
+    }
+
+    /** The configured id when it looks like a Gemini model, otherwise the fallback. Gemini 1.x is long retired. */
+    static String resolveGeminiModel(String model) {
+        String m = model == null ? "" : model.strip();
+        return m.matches("gemini-[a-zA-Z0-9.-]+") && !m.startsWith("gemini-1.") ? m : GEMINI_FALLBACK_MODEL;
     }
 
     boolean hasEnvKey(String provider) {
@@ -68,13 +114,11 @@ public class GeminiGateway {
                 : geminiEnvKey != null && !geminiEnvKey.isBlank();
     }
 
-    private Reply callGemini(Request req) {
+    private Reply callGemini(Request req, String model) {
         String apiKey = firstNonBlank(req.apiKeyOverride(), geminiEnvKey);
         if (apiKey == null) {
             return Reply.unavailable("Google AI Studio API key is not configured.");
         }
-        String model = req.model() != null && req.model().matches("gemini-[a-zA-Z0-9.-]+")
-                && !req.model().startsWith("gemini-1.") ? req.model() : "gemini-2.5-flash";
         try {
             List<Map<String, Object>> contents = new ArrayList<>();
             for (Turn t : req.history()) {
@@ -90,6 +134,10 @@ public class GeminiGateway {
             if (req.temperature() != null) genCfg.put("temperature", req.temperature());
             if (req.maxTokens() != null && req.maxTokens() > 0) genCfg.put("maxOutputTokens", req.maxTokens());
             if (!genCfg.isEmpty()) payload.put("generationConfig", genCfg);
+            if (req.webSearch()) {
+                // Grounding with Google Search: the model looks up real pages and returns them as sources.
+                payload.put("tools", List.of(Map.of("google_search", Map.of())));
+            }
 
             HttpRequest http = HttpRequest.newBuilder(URI.create(geminiBaseUrl + model + ":generateContent"))
                     .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
@@ -97,7 +145,7 @@ public class GeminiGateway {
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                return Reply.unavailable("Google AI Studio HTTP " + response.statusCode());
+                return httpFailure("Google AI Studio", model, response);
             }
             JsonNode root = json.readTree(response.body());
             StringBuilder answer = new StringBuilder();
@@ -109,9 +157,268 @@ public class GeminiGateway {
             }
             JsonNode usage = root.path("usageMetadata");
             return new Reply(answer.toString(), false,
-                    usage.path("promptTokenCount").asInt(0), usage.path("candidatesTokenCount").asInt(0), null);
+                    usage.path("promptTokenCount").asInt(0), usage.path("candidatesTokenCount").asInt(0), null, 0,
+                    webSources(root.path("candidates").path(0).path("groundingMetadata")));
         } catch (Exception ex) {
+            log.warn("Gemini call failed for model {}: {}", model, ex.toString());
             return Reply.unavailable("Google AI Studio error: " + ex.getMessage());
+        }
+    }
+
+    /** A function the model may call; {@code parameters} is a Gemini (OpenAPI subset) schema. */
+    record ToolSpec(String name, String description, Map<String, Object> parameters) {}
+
+    /** Runs a function the model called and returns what the model gets back. Never throws. */
+    interface ToolHandler {
+        Map<String, Object> call(String name, JsonNode args);
+    }
+
+    private static final int MAX_TOOL_ROUNDS = 4;
+
+    /**
+     * Like {@link #generate(Request)}, but the model may call {@code tools}; each call is run by {@code handler}
+     * and its result sent back until the model answers in text. Only Gemini supports this here; OpenRouter and
+     * web-search requests (Google does not mix both tool kinds) fall back to a plain call.
+     */
+    Reply generateWithTools(Request req, List<ToolSpec> tools, ToolHandler handler) {
+        String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
+        if (tools.isEmpty() || req.webSearch() || "OPENROUTER".equals(provider)) {
+            return generate(req);
+        }
+        String apiKey = firstNonBlank(req.apiKeyOverride(), geminiEnvKey);
+        if (apiKey == null) {
+            return Reply.unavailable("Google AI Studio API key is not configured.");
+        }
+        String model = resolveGeminiModel(req.model());
+        List<Object> contents = new ArrayList<>();
+        for (Turn t : req.history()) {
+            contents.add(Map.of("role", "assistant".equals(t.role()) ? "model" : "user",
+                    "parts", List.of(Map.of("text", t.content()))));
+        }
+        contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", req.question()))));
+        List<Map<String, Object>> declarations = new ArrayList<>();
+        for (ToolSpec t : tools) {
+            declarations.add(Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()));
+        }
+        int promptTokens = 0;
+        int completionTokens = 0;
+        int waits = 0;
+        java.util.Set<String> tried = new java.util.HashSet<>(List.of(model));
+        try {
+            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
+                    payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", req.systemPrompt()))));
+                }
+                payload.put("contents", contents);
+                Map<String, Object> genCfg = new LinkedHashMap<>();
+                if (req.temperature() != null) genCfg.put("temperature", req.temperature());
+                if (req.maxTokens() != null && req.maxTokens() > 0) genCfg.put("maxOutputTokens", req.maxTokens());
+                if (!genCfg.isEmpty()) payload.put("generationConfig", genCfg);
+                if (round < MAX_TOOL_ROUNDS) {
+                    // The last round has no tools, so the model has to answer in text.
+                    payload.put("tools", List.of(Map.of("functionDeclarations", declarations)));
+                }
+                HttpRequest http = HttpRequest.newBuilder(URI.create(geminiBaseUrl + model + ":generateContent"))
+                        .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
+                        .header("Content-Type", "application/json").header("x-goog-api-key", apiKey)
+                        .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+                HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200) {
+                    Reply failure = httpFailure("Google AI Studio", model, response);
+                    if (failure.rateLimited() && waits == 0 && failure.retryAfterSeconds() > 0
+                            && failure.retryAfterSeconds() <= MAX_RETRY_WAIT_SECONDS) {
+                        waits++;
+                        sleepSeconds(failure.retryAfterSeconds());
+                        round--;
+                        continue;
+                    }
+                    // Before any tool ran the turn can move to another model (its quota is counted apart);
+                    // after that the model's own turn (with its thought signatures) must stay with it.
+                    String backup = round == 0 && (failure.rateLimited() || failure.httpStatus() == 404)
+                            ? GEMINI_BACKUP_MODELS.stream().filter(m -> !tried.contains(m)).findFirst().orElse(null)
+                            : null;
+                    if (backup != null) {
+                        log.warn("Gemini model {} failed with HTTP {}; trying {}.", model, failure.httpStatus(),
+                                backup);
+                        tried.add(backup);
+                        model = backup;
+                        round--;
+                        continue;
+                    }
+                    return failure;
+                }
+                JsonNode root = json.readTree(response.body());
+                JsonNode usage = root.path("usageMetadata");
+                promptTokens += usage.path("promptTokenCount").asInt(0);
+                completionTokens += usage.path("candidatesTokenCount").asInt(0);
+                JsonNode content = root.path("candidates").path(0).path("content");
+                List<Map<String, Object>> responses = new ArrayList<>();
+                StringBuilder answer = new StringBuilder();
+                for (JsonNode part : content.path("parts")) {
+                    if (part.has("functionCall")) {
+                        String name = part.path("functionCall").path("name").asText();
+                        Map<String, Object> result;
+                        try {
+                            result = handler.call(name, part.path("functionCall").path("args"));
+                        } catch (Exception ex) {
+                            result = Map.of("error", "The tool failed: " + ex.getMessage());
+                        }
+                        responses.add(Map.of("functionResponse", Map.of("name", name, "response", result)));
+                    } else if (part.path("text").isTextual() && !part.path("thought").asBoolean(false)) {
+                        answer.append(part.path("text").asText());
+                    }
+                }
+                if (responses.isEmpty()) {
+                    if (answer.isEmpty()) {
+                        return Reply.unavailable("Empty response from Google AI Studio.");
+                    }
+                    return new Reply(answer.toString(), false, promptTokens, completionTokens, null);
+                }
+                // Send the model's own turn back unchanged (it carries thought signatures), then the results.
+                contents.add(content);
+                contents.add(Map.of("role", "user", "parts", responses));
+            }
+            return Reply.unavailable("The model kept calling tools without answering.");
+        } catch (Exception ex) {
+            log.warn("Gemini tool call failed for model {}: {}", model, ex.toString());
+            return Reply.unavailable("Google AI Studio error: " + ex.getMessage());
+        }
+    }
+
+    /** Pages Google Search found for a grounded answer, plus the searches it ran. */
+    static WebSources webSources(JsonNode grounding) {
+        List<WebSource> pages = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (JsonNode chunk : grounding.path("groundingChunks")) {
+            String uri = chunk.path("web").path("uri").asText("");
+            String title = chunk.path("web").path("title").asText("");
+            if ((uri.startsWith("https://") || uri.startsWith("http://")) && seen.add(title.isBlank() ? uri : title)
+                    && pages.size() < 6) {
+                pages.add(new WebSource(title.isBlank() ? uri : title, uri));
+            }
+        }
+        List<String> queries = new ArrayList<>();
+        for (JsonNode q : grounding.path("webSearchQueries")) {
+            if (q.isTextual() && !q.asText().isBlank() && queries.size() < 3) {
+                queries.add(q.asText().strip());
+            }
+        }
+        return new WebSources(pages, queries);
+    }
+
+    /**
+     * Models tried, in order, when the configured one is out of quota (HTTP 429) or gone (404). Free-tier quotas
+     * are counted per model, so another model usually still answers.
+     */
+    static final List<String> GEMINI_BACKUP_MODELS = List.of(GEMINI_FALLBACK_MODEL, "gemini-2.5-flash",
+            "gemini-2.5-flash-lite");
+    /** Longest wait for a per-minute rate limit before retrying the same model. */
+    private static final int MAX_RETRY_WAIT_SECONDS = 10;
+
+    /** Seconds Google asks to wait (RetryInfo), 0 when it gave none. */
+    int retryAfterSeconds(String body) {
+        try {
+            for (JsonNode detail : json.readTree(body == null ? "" : body).path("error").path("details")) {
+                String delay = detail.path("retryDelay").asText("");
+                if (delay.endsWith("s")) {
+                    return (int) Math.ceil(Double.parseDouble(delay.substring(0, delay.length() - 1)));
+                }
+            }
+        } catch (Exception ignored) {
+            // No retry hint.
+        }
+        return 0;
+    }
+
+    /** True when the quota that ran out is a daily one (waiting a minute will not help). */
+    static boolean dailyQuota(String body) {
+        return body != null && body.contains("PerDay");
+    }
+
+    private Reply httpFailure(String provider, String model, HttpResponse<String> response) {
+        int status = response.statusCode();
+        String body = response.body() == null ? "" : response.body();
+        int retryAfter = status == 429 ? retryAfterSeconds(body) : 0;
+        String error = provider + " HTTP " + status + ": " + statusHint(status, model);
+        if (status == 429) {
+            error += dailyQuota(body) ? " (daily quota of model " + model + ")"
+                    : retryAfter > 0 ? " (retry in about " + retryAfter + "s)" : "";
+        }
+        error += describeGeminiError(body);
+        String compact = body.replaceAll("\\s+", " ");
+        log.warn("{} call failed for model {}: HTTP {} {}", provider, model, status,
+                compact.substring(0, Math.min(800, compact.length())));
+        return Reply.failed(error, status, retryAfter);
+    }
+
+    /**
+     * Retries after {@code first} failed: a short per-minute rate limit is waited out once, and when the model is
+     * out of quota or gone, the backup models are tried (only when {@code switchModels}).
+     */
+    private Reply recover(Reply first, String model, boolean switchModels,
+            java.util.function.Function<String, Reply> call) {
+        Reply reply = first;
+        if (reply.rateLimited() && reply.retryAfterSeconds() > 0
+                && reply.retryAfterSeconds() <= MAX_RETRY_WAIT_SECONDS) {
+            sleepSeconds(reply.retryAfterSeconds());
+            reply = call.apply(model);
+        }
+        if (!switchModels) {
+            return reply;
+        }
+        for (String backup : GEMINI_BACKUP_MODELS) {
+            if (!(reply.rateLimited() || reply.httpStatus() == 404) || backup.equals(model)) {
+                continue;
+            }
+            log.warn("Gemini model {} failed with HTTP {}; trying {}.", model, reply.httpStatus(), backup);
+            Reply next = call.apply(backup);
+            if (!(next.rateLimited() || next.httpStatus() == 404)) {
+                return next;
+            }
+        }
+        // Every backup failed too: report the configured model's own error, the one an admin can act on.
+        return reply;
+    }
+
+    private static void sleepSeconds(int seconds) {
+        try {
+            Thread.sleep(seconds * 1000L);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** What an admin should do about a failed call, by HTTP status. */
+    static String statusHint(int status, String model) {
+        return switch (status) {
+            case 400 -> "the request or the API key was rejected";
+            case 401, 403 -> "the API key is invalid, revoked or not allowed to use this API";
+            case 402 -> "the account has no credit left";
+            case 404 -> "model \"" + model + "\" is not available to this key (it may be retired); try "
+                    + GEMINI_FALLBACK_MODEL;
+            case 429 -> "the quota or rate limit of this API key is used up";
+            default -> status >= 500 ? "the provider is having problems, try again later" : "the request failed";
+        };
+    }
+
+    /**
+     * Extracts the human readable reason from a Google AI Studio error payload so the admin UI
+     * shows why a model was rejected instead of a bare status code.
+     */
+    private String describeGeminiError(String body) {
+        if (body == null || body.isBlank()) {
+            return "";
+        }
+        try {
+            JsonNode root = json.readTree(body);
+            String message = root.path("error").path("message").asText("").strip().replaceAll("\\s+", " ");
+            if (message.length() > 240) {
+                message = message.substring(0, 240) + "...";
+            }
+            return message.isBlank() ? "" : " - " + message;
+        } catch (Exception ex) {
+            return "";
         }
     }
 
@@ -143,7 +450,11 @@ public class GeminiGateway {
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
             HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
-                return Reply.unavailable("OpenRouter HTTP " + response.statusCode());
+                String error = "OpenRouter HTTP " + response.statusCode() + ": "
+                        + statusHint(response.statusCode(), model).replace("; try " + GEMINI_FALLBACK_MODEL, "")
+                        + describeGeminiError(response.body());
+                log.warn("OpenRouter call failed for model {}: {}", model, error);
+                return Reply.failed(error, response.statusCode());
             }
             JsonNode root = json.readTree(response.body());
             String text = root.path("choices").path(0).path("message").path("content").asText("");
@@ -169,19 +480,66 @@ public class GeminiGateway {
     record Turn(String role, String content) {}
 
     record Request(String provider, String model, String apiKeyOverride, String systemPrompt,
-            List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds) {}
+            List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds,
+            boolean webSearch) {
+        Request(String provider, String model, String apiKeyOverride, String systemPrompt,
+                List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds) {
+            this(provider, model, apiKeyOverride, systemPrompt, history, question, temperature, maxTokens,
+                    timeoutSeconds, false);
+        }
 
-    record Reply(String text, boolean fallback, int promptTokens, int completionTokens, String errorMessage) {
+        Request withoutWebSearch() {
+            return new Request(provider, model, apiKeyOverride, systemPrompt, history, question, temperature,
+                    maxTokens, timeoutSeconds, false);
+        }
+    }
+
+    /** A web page Google Search grounding used for an answer. */
+    record WebSource(String title, String url) {}
+
+    record WebSources(List<WebSource> pages, List<String> queries) {
+        static final WebSources NONE = new WebSources(List.of(), List.of());
+    }
+
+    record Reply(String text, boolean fallback, int promptTokens, int completionTokens, String errorMessage,
+            int httpStatus, WebSources web, int retryAfterSeconds) {
+        Reply(String text, boolean fallback, int promptTokens, int completionTokens, String errorMessage,
+                int httpStatus, WebSources web) {
+            this(text, fallback, promptTokens, completionTokens, errorMessage, httpStatus, web, 0);
+        }
+
+        Reply(String text, boolean fallback, int promptTokens, int completionTokens, String errorMessage,
+                int httpStatus) {
+            this(text, fallback, promptTokens, completionTokens, errorMessage, httpStatus, WebSources.NONE);
+        }
+
+        /** True when the provider refused because the key's quota or rate limit is used up. */
+        boolean rateLimited() {
+            return httpStatus == 429;
+        }
+
+        Reply(String text, boolean fallback, int promptTokens, int completionTokens, String errorMessage) {
+            this(text, fallback, promptTokens, completionTokens, errorMessage, 0);
+        }
+
         Reply(String text, boolean fallback, int promptTokens, int completionTokens) {
-            this(text, fallback, promptTokens, completionTokens, null);
+            this(text, fallback, promptTokens, completionTokens, null, 0);
         }
 
         static Reply unavailable() {
-            return new Reply(null, true, 0, 0, "AI provider unavailable");
+            return new Reply(null, true, 0, 0, "AI provider unavailable", 0);
         }
 
         static Reply unavailable(String error) {
-            return new Reply(null, true, 0, 0, error);
+            return new Reply(null, true, 0, 0, error, 0);
+        }
+
+        static Reply failed(String error, int httpStatus) {
+            return new Reply(null, true, 0, 0, error, httpStatus);
+        }
+
+        static Reply failed(String error, int httpStatus, int retryAfterSeconds) {
+            return new Reply(null, true, 0, 0, error, httpStatus, WebSources.NONE, retryAfterSeconds);
         }
     }
 }

@@ -125,7 +125,7 @@ public class AdvisorAiCopilotService {
 
         if (configs.isEmpty()) {
             reply = gemini.generate(new GeminiGateway.Request(
-                    "GEMINI", "gemini-2.5-flash", null, systemPrompt, List.of(), prompt, 0.3, 1024, 30));
+                    "GEMINI", "gemini-3-flash-preview", null, systemPrompt, List.of(), prompt, 0.3, 1024, 30));
         } else {
             for (StudentAiChatSupport.AiConfigModel cfg : configs) {
                 reply = gemini.generate(new GeminiGateway.Request(

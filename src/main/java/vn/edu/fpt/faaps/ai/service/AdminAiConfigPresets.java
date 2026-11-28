@@ -13,16 +13,20 @@ final class AdminAiConfigPresets {
             + "Answer in the student's language (Vietnamese or English), give concrete semester study plans, "
             + "check prerequisites and OJT/Capstone milestones, and recommend contacting their human advisor when approval is needed.";
 
+    /** Google retires model ids regularly, so the shipped presets point at the current generation. */
+    private static final String GEMINI_FLASH_MODEL = "gemini-3-flash-preview";
+    private static final String GEMINI_PRO_MODEL = "gemini-3.1-pro-preview";
+
     private AdminAiConfigPresets() {
     }
 
     static List<AiPresetDto> defaultPresets() {
         return List.of(
                 new AiPresetDto(
-                        "gemini-2.5-flash-chat",
-                        "Google AI Studio · Gemini 2.5 Flash (Advisor Chat)",
+                        "gemini-3-flash-chat",
+                        "Google AI Studio · Gemini 3 Flash (Advisor Chat)",
                         "GEMINI",
-                        "gemini-2.5-flash",
+                        GEMINI_FLASH_MODEL,
                         "CHAT",
                         "Fast, low-latency Google AI Studio model for student Q&A, curriculum lookup, and study planning.",
                         Map.of(
@@ -36,10 +40,10 @@ final class AdminAiConfigPresets {
                                 "fallbackMessage",
                                 "The advising assistant is temporarily busy. Please try again shortly or contact your academic advisor.")),
                 new AiPresetDto(
-                        "gemini-2.5-pro-planning",
-                        "Google AI Studio · Gemini 2.5 Pro (Deep Planning)",
+                        "gemini-3-pro-planning",
+                        "Google AI Studio · Gemini 3 Pro (Deep Planning)",
                         "GEMINI",
-                        "gemini-2.5-pro",
+                        GEMINI_PRO_MODEL,
                         "CHAT",
                         "High-reasoning Google AI Studio model for complex study roadmaps, retake planning, and advisor briefs.",
                         Map.of(
@@ -54,11 +58,11 @@ final class AdminAiConfigPresets {
                                 "Academic planning is temporarily unavailable. Please consult your advisor.")),
                 new AiPresetDto(
                         "openrouter-gemini-flash",
-                        "OpenRouter · Google Gemini 2.5 Flash",
+                        "OpenRouter · Google Gemini 3 Flash",
                         "OPENROUTER",
-                        "google/gemini-2.5-flash",
+                        "google/gemini-3-flash-preview",
                         "CHAT",
-                        "Route Gemini 2.5 Flash through OpenRouter with unified billing and automatic fallback.",
+                        "Route Gemini 3 Flash through OpenRouter with unified billing and automatic fallback.",
                         Map.of(
                                 "temperature", 0.5,
                                 "maxTokens", 4096,

@@ -101,7 +101,7 @@ public class TranscriptOcrParser {
         List<String> models = jdbc.query(
                 "SELECT model_name FROM ai_configurations WHERE purpose = 'OCR' AND is_active = true LIMIT 1",
                 (rs, row) -> rs.getString(1));
-        return models.isEmpty() ? "gemini-2.5-flash" : models.get(0);
+        return models.isEmpty() ? "gemini-3-flash-preview" : models.get(0);
     }
 
     private static String stripCodeFences(String text) {

@@ -13,16 +13,18 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 class GeminiGatewayTest {
+    private static final String MODEL = "gemini-3-flash-preview";
+
     @Test
     void noKeyReturnsHonestFallback() {
         var gateway = new GeminiGateway("", new ObjectMapper());
-        assertTrue(gateway.generate("gemini-2.5-flash", "policy", "question").fallback());
+        assertTrue(gateway.generate(MODEL, "policy", "question").fallback());
     }
 
     @Test
     void parsesProviderTextAndUsage() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/models/gemini-2.5-flash:generateContent", exchange -> {
+        server.createContext("/models/" + MODEL + ":generateContent", exchange -> {
             assertEquals("test-key", exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             byte[] body = """
                     {"candidates":[{"content":{"parts":[{"text":"Academic answer"}]}}],
@@ -36,11 +38,247 @@ class GeminiGatewayTest {
         try {
             URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
             var gateway = new GeminiGateway("test-key", new ObjectMapper(), HttpClient.newHttpClient(), base);
-            var reply = gateway.generate("gemini-2.5-flash", "Use academic policy", "What should I study?");
+            var reply = gateway.generate(MODEL, "Use academic policy", "What should I study?");
             assertFalse(reply.fallback());
             assertEquals("Academic answer", reply.text());
             assertEquals(7, reply.promptTokens());
             assertEquals(3, reply.completionTokens());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void retiredModelNameFallsBackToTheCurrentGeneration() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/" + MODEL + ":generateContent", exchange -> {
+            byte[] body = """
+                    {"candidates":[{"content":{"parts":[{"text":"Academic answer"}]}}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("test-key", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            // A blank model must resolve to the current generation instead of a retired one.
+            var reply = gateway.generate(new GeminiGateway.Request(
+                    "GEMINI", "gemini-1.5-pro", null, "policy", java.util.List.of(), "question", null, null, 30));
+            assertFalse(reply.fallback());
+            assertEquals("Academic answer", reply.text());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void providerErrorMessageIsSurfacedForDiagnostics() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/" + MODEL + ":generateContent", exchange -> {
+            byte[] body = """
+                    {"error":{"code":404,"message":"This model is no longer available."}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(404, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("test-key", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(MODEL, "policy", "question");
+            assertTrue(reply.fallback());
+            assertTrue(reply.errorMessage().contains("404"), reply.errorMessage());
+            assertTrue(reply.errorMessage().contains("no longer available"), reply.errorMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static HttpServer fakeGoogle() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            boolean retired = path.contains("gemini-2.0-flash");
+            boolean badKey = "bad-key".equals(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            int status = badKey ? 400 : retired ? 404 : 200;
+            String body = badKey
+                    ? "{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\"}}"
+                    : retired
+                    ? "{\"error\":{\"code\":404,\"message\":\"models/gemini-2.0-flash is not found for API version v1beta.\"}}"
+                    : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok from " + path + "\"}]}}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        return server;
+    }
+
+    private static GeminiGateway.Request request(String model, String key) {
+        return new GeminiGateway.Request("GEMINI", model, key, "sys", java.util.List.of(), "ping", null, null, 30);
+    }
+
+    @Test
+    void liveCallsRetryARetiredModelWithTheFallback() throws Exception {
+        HttpServer server = fakeGoogle();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(request("gemini-2.0-flash", "good-key"));
+            assertFalse(reply.fallback());
+            assertTrue(reply.text().contains("gemini-3-flash-preview"), reply.text());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void testConnectionReportsTheProvidersRealReason() throws Exception {
+        HttpServer server = fakeGoogle();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+
+            var retired = gateway.generateExact(request("gemini-2.0-flash", "good-key"));
+            assertTrue(retired.fallback());
+            assertTrue(retired.errorMessage().contains("HTTP 404"), retired.errorMessage());
+            assertTrue(retired.errorMessage().contains("try gemini-3-flash-preview"), retired.errorMessage());
+            assertTrue(retired.errorMessage().contains("is not found for API version"), retired.errorMessage());
+
+            var badKey = gateway.generateExact(request("gemini-3-flash-preview", "bad-key"));
+            assertTrue(badKey.fallback());
+            assertTrue(badKey.errorMessage().contains("API key not valid"), badKey.errorMessage());
+            assertFalse(badKey.errorMessage().contains("bad-key"), badKey.errorMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void webSearchSendsTheGoogleSearchToolAndReturnsItsSources() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String[] sentBody = new String[1];
+        server.createContext("/models/", exchange -> {
+            sentBody[0] = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            byte[] body = """
+                    {"candidates":[{"content":{"parts":[{"text":"Try Minna no Nihongo."}]},
+                      "groundingMetadata":{"webSearchQueries":["JPD123 Japanese A1.2 materials"],
+                        "groundingChunks":[{"web":{"uri":"https://example.org/minna","title":"example.org"}},
+                                           {"web":{"uri":"javascript:alert(1)","title":"bad"}}]}}]}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(new GeminiGateway.Request("GEMINI", "gemini-3-flash-preview", "k", "sys",
+                    java.util.List.of(), "tài liệu JPD123", null, null, 30, true));
+            assertTrue(sentBody[0].contains("\"google_search\""), sentBody[0]);
+            assertEquals(1, reply.web().pages().size());
+            assertEquals("https://example.org/minna", reply.web().pages().get(0).url());
+            assertEquals("JPD123 Japanese A1.2 materials", reply.web().queries().get(0));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void toolCallsAreRunAndTheirResultsSentBackWithTheModelsTurn() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> bodies = new java.util.ArrayList<>();
+        server.createContext("/models/", exchange -> {
+            String sent = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(sent);
+            String body = bodies.size() == 1
+                    ? "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":"
+                            + "{\"name\":\"remember_about_student\",\"args\":{\"fact\":\"Interned at AWS\"}},"
+                            + "\"thoughtSignature\":\"sig-1\"}]}}]}"
+                    : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Noted!\"}]}}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            String[] seen = new String[1];
+            var reply = gateway.generateWithTools(request("gemini-3-flash-preview", "k"), AiAdvisorTools.specs(),
+                    (name, args) -> {
+                        seen[0] = name + ":" + args.path("fact").asText();
+                        return java.util.Map.of("saved", true);
+                    });
+            assertEquals("Noted!", reply.text());
+            assertEquals("remember_about_student:Interned at AWS", seen[0]);
+            assertTrue(bodies.get(0).contains("functionDeclarations"));
+            assertTrue(bodies.get(1).contains("\"thoughtSignature\":\"sig-1\""), bodies.get(1));
+            assertTrue(bodies.get(1).contains("\"functionResponse\""), bodies.get(1));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static HttpServer quotaServer(String exhaustedModel, String quotaId, String retryDelay,
+            java.util.List<String> calls) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            calls.add(path);
+            boolean exhausted = path.contains(exhaustedModel + ":")
+                    && (retryDelay == null || calls.stream().filter(c -> c.equals(path)).count() == 1);
+            String body = exhausted
+                    ? "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota.\","
+                            + "\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\","
+                            + "\"violations\":[{\"quotaId\":\"" + quotaId + "\"}]}"
+                            + (retryDelay == null ? "" : ",{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\","
+                                    + "\"retryDelay\":\"" + retryDelay + "\"}") + "]}}"
+                    : "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok " + path + "\"}]}}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(exhausted ? 429 : 200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        return server;
+    }
+
+    @Test
+    void aModelOutOfDailyQuotaHandsTheAnswerToABackupModel() throws Exception {
+        java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = quotaServer("gemini-3-flash-preview", "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                null, calls);
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(request("gemini-3-flash-preview", "k"));
+            assertFalse(reply.fallback(), reply.errorMessage());
+            assertTrue(reply.text().contains("gemini-2.5-flash"), reply.text());
+
+            var exact = gateway.generateExact(request("gemini-3-flash-preview", "k"));
+            assertTrue(exact.rateLimited());
+            assertTrue(exact.errorMessage().contains("daily quota of model gemini-3-flash-preview"),
+                    exact.errorMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void aShortPerMinuteLimitIsWaitedOutOnTheSameModel() throws Exception {
+        java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = quotaServer("gemini-3-flash-preview",
+                "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "1s", calls);
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(request("gemini-3-flash-preview", "k"));
+            assertFalse(reply.fallback(), reply.errorMessage());
+            assertEquals(2, calls.size());
+            assertTrue(calls.stream().allMatch(c -> c.contains("gemini-3-flash-preview")), calls.toString());
         } finally {
             server.stop(0);
         }

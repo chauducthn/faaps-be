@@ -169,7 +169,7 @@ public class AdminAiConfigService {
         AiConfigDto cfg = get(id);
         String rawKey = secrets.findRawKey(cfg.id());
         long started = System.nanoTime();
-        GeminiGateway.Reply reply = gateway.generate(new GeminiGateway.Request(
+        GeminiGateway.Reply reply = gateway.generateExact(new GeminiGateway.Request(
                 cfg.provider(), cfg.modelName(), rawKey,
                 "Reply in one short sentence confirming FAAPS AI connectivity.",
                 List.of(), "Ping from FAAPS Admin.", cfg.temperature(), 128, cfg.timeoutSeconds()));
