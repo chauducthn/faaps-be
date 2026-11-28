@@ -204,6 +204,7 @@ public class GeminiGateway {
         int completionTokens = 0;
         int waits = 0;
         java.util.Set<String> tried = new java.util.HashSet<>(List.of(model));
+        Reply firstFailure = null;
         try {
             for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
                 Map<String, Object> payload = new LinkedHashMap<>();
@@ -235,9 +236,11 @@ public class GeminiGateway {
                     }
                     // Before any tool ran the turn can move to another model (its quota is counted apart);
                     // after that the model's own turn (with its thought signatures) must stay with it.
-                    String backup = round == 0 && (failure.rateLimited() || failure.httpStatus() == 404)
-                            ? GEMINI_BACKUP_MODELS.stream().filter(m -> !tried.contains(m)).findFirst().orElse(null)
-                            : null;
+                    if (firstFailure == null) {
+                        firstFailure = failure;
+                    }
+                    String backup = round == 0 && tried.size() <= MAX_BACKUP_CALLS
+                            && (failure.rateLimited() || failure.httpStatus() == 404) ? nextBackup(tried) : null;
                     if (backup != null) {
                         log.warn("Gemini model {} failed with HTTP {}; trying {}.", model, failure.httpStatus(),
                                 backup);
@@ -246,7 +249,8 @@ public class GeminiGateway {
                         round--;
                         continue;
                     }
-                    return failure;
+                    // Report the configured model's own error (e.g. its quota), not the last backup's.
+                    return round == 0 ? firstFailure : failure;
                 }
                 JsonNode root = json.readTree(response.body());
                 JsonNode usage = root.path("usageMetadata");
@@ -311,8 +315,28 @@ public class GeminiGateway {
      * Models tried, in order, when the configured one is out of quota (HTTP 429) or gone (404). Free-tier quotas
      * are counted per model, so another model usually still answers.
      */
-    static final List<String> GEMINI_BACKUP_MODELS = List.of(GEMINI_FALLBACK_MODEL, "gemini-2.5-flash",
-            "gemini-2.5-flash-lite");
+    static final List<String> GEMINI_BACKUP_MODELS = List.of(GEMINI_FALLBACK_MODEL, "gemini-3.5-flash-lite",
+            "gemini-3.8-flash");
+    /** Most backup calls per request, so a dead key fails fast. */
+    private static final int MAX_BACKUP_CALLS = 4;
+    private static final java.util.regex.Pattern SUGGESTED_MODEL =
+            java.util.regex.Pattern.compile("use models/(gemini-[a-zA-Z0-9.-]+[a-zA-Z0-9])");
+
+    /** Replacement models Google named in its "model is no longer available" errors; tried as backups too. */
+    private final java.util.Set<String> suggestedModels = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** The model Google recommends in a 404 body ("Please update your code to use models/X"), or null. */
+    static String suggestedModel(String body) {
+        java.util.regex.Matcher m = SUGGESTED_MODEL.matcher(body == null ? "" : body);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** The next model to try that was not tried yet: the fixed backups first, then Google's suggestions. */
+    private String nextBackup(java.util.Set<String> tried) {
+        List<String> candidates = new ArrayList<>(GEMINI_BACKUP_MODELS);
+        candidates.addAll(suggestedModels);
+        return candidates.stream().filter(m -> !tried.contains(m)).findFirst().orElse(null);
+    }
     /** Longest wait for a per-minute rate limit before retrying the same model. */
     private static final int MAX_RETRY_WAIT_SECONDS = 10;
 
@@ -340,7 +364,11 @@ public class GeminiGateway {
         int status = response.statusCode();
         String body = response.body() == null ? "" : response.body();
         int retryAfter = status == 429 ? retryAfterSeconds(body) : 0;
-        String error = provider + " HTTP " + status + ": " + statusHint(status, model);
+        String suggested = status == 404 ? suggestedModel(body) : null;
+        if (suggested != null) {
+            suggestedModels.add(suggested);
+        }
+        String error = provider + " HTTP " + status + ": " + statusHint(status, model, suggested);
         if (status == 429) {
             error += dailyQuota(body) ? " (daily quota of model " + model + ")"
                     : retryAfter > 0 ? " (retry in about " + retryAfter + "s)" : "";
@@ -367,10 +395,13 @@ public class GeminiGateway {
         if (!switchModels) {
             return reply;
         }
-        for (String backup : GEMINI_BACKUP_MODELS) {
-            if (!(reply.rateLimited() || reply.httpStatus() == 404) || backup.equals(model)) {
-                continue;
-            }
+        if (!(reply.rateLimited() || reply.httpStatus() == 404)) {
+            return reply;
+        }
+        java.util.Set<String> tried = new java.util.HashSet<>(List.of(model));
+        String backup;
+        while (tried.size() <= MAX_BACKUP_CALLS && (backup = nextBackup(tried)) != null) {
+            tried.add(backup);
             log.warn("Gemini model {} failed with HTTP {}; trying {}.", model, reply.httpStatus(), backup);
             Reply next = call.apply(backup);
             if (!(next.rateLimited() || next.httpStatus() == 404)) {
@@ -391,12 +422,16 @@ public class GeminiGateway {
 
     /** What an admin should do about a failed call, by HTTP status. */
     static String statusHint(int status, String model) {
+        return statusHint(status, model, null);
+    }
+
+    static String statusHint(int status, String model, String suggested) {
         return switch (status) {
             case 400 -> "the request or the API key was rejected";
             case 401, 403 -> "the API key is invalid, revoked or not allowed to use this API";
             case 402 -> "the account has no credit left";
             case 404 -> "model \"" + model + "\" is not available to this key (it may be retired); try "
-                    + GEMINI_FALLBACK_MODEL;
+                    + (suggested != null ? suggested : GEMINI_FALLBACK_MODEL);
             case 429 -> "the quota or rate limit of this API key is used up";
             default -> status >= 500 ? "the provider is having problems, try again later" : "the request failed";
         };

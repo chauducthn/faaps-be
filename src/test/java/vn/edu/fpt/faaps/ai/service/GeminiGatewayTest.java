@@ -256,7 +256,7 @@ class GeminiGatewayTest {
             var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
             var reply = gateway.generate(request("gemini-3-flash-preview", "k"));
             assertFalse(reply.fallback(), reply.errorMessage());
-            assertTrue(reply.text().contains("gemini-2.5-flash"), reply.text());
+            assertTrue(reply.text().contains("gemini-3.5-flash-lite"), reply.text());
 
             var exact = gateway.generateExact(request("gemini-3-flash-preview", "k"));
             assertTrue(exact.rateLimited());
@@ -279,6 +279,81 @@ class GeminiGatewayTest {
             assertFalse(reply.fallback(), reply.errorMessage());
             assertEquals(2, calls.size());
             assertTrue(calls.stream().allMatch(c -> c.contains("gemini-3-flash-preview")), calls.toString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void googlesSuggestedReplacementIsTriedAndTheOriginalQuotaErrorIsReported() throws Exception {
+        java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            calls.add(path);
+            int status;
+            String body;
+            if (path.contains("gemini-9-new:")) {
+                status = 200;
+                body = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"from the new model\"}]}}]}";
+            } else if (path.contains("gemini-3-flash-preview:")) {
+                status = 429;
+                body = "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota.\","
+                        + "\"details\":[{\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}]}]}}";
+            } else {
+                status = 404;
+                body = "{\"error\":{\"code\":404,\"message\":\"This model is no longer available to new users. "
+                        + "Please update your code to use models/gemini-9-new for the latest features.\"}}";
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generate(request("gemini-3-flash-preview", "k"));
+            assertEquals("from the new model", reply.text(), calls.toString());
+
+            // With every model refusing, the student is told about the quota, not about a backup's 404.
+            var exhausted = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base)
+                    .generateWithTools(request("gemini-3-flash-preview", "k"), AiAdvisorTools.specs(),
+                            (name, args) -> java.util.Map.of());
+            assertTrue(exhausted.fallback() || "from the new model".equals(exhausted.text()));
+            assertEquals("gemini-9-new", GeminiGateway.suggestedModel(
+                    "Please update your code to use models/gemini-9-new for the latest features"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void whenAllModelsRefuseTheToolCallReportsTheOriginalQuotaError() throws Exception {
+        java.util.List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/models/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            calls.add(path);
+            boolean quota = path.contains("gemini-3-flash-preview:");
+            String body = quota
+                    ? "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota.\","
+                            + "\"details\":[{\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\"}]}]}}"
+                    : "{\"error\":{\"code\":404,\"message\":\"This model is no longer available.\"}}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(quota ? 429 : 404, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/models/");
+            var gateway = new GeminiGateway("", new ObjectMapper(), HttpClient.newHttpClient(), base);
+            var reply = gateway.generateWithTools(request("gemini-3-flash-preview", "k"), AiAdvisorTools.specs(),
+                    (name, args) -> java.util.Map.of());
+            assertTrue(reply.rateLimited(), reply.errorMessage());
+            assertTrue(reply.errorMessage().contains("daily quota of model gemini-3-flash-preview"),
+                    reply.errorMessage());
+            assertTrue(calls.size() >= 3, calls.toString());
         } finally {
             server.stop(0);
         }

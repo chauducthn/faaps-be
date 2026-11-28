@@ -34,7 +34,7 @@ class AiAcademicContextBuilderTest {
                 + "career_orientation VARCHAR(50), target_job_role VARCHAR(100), target_gpa DECIMAL(4,2), "
                 + "expected_graduation_term VARCHAR(20))");
         jdbc.execute("CREATE TABLE ai_conversations (id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36), title VARCHAR(255), "
-                + "last_message_at TIMESTAMP, created_at TIMESTAMP)");
+                + "last_message_at TIMESTAMP, created_at TIMESTAMP, status VARCHAR(20))");
         jdbc.execute("CREATE TABLE ai_messages (id VARCHAR(36) PRIMARY KEY, conversation_id VARCHAR(36), "
                 + "sender VARCHAR(20), content TEXT, is_fallback BOOLEAN, created_at TIMESTAMP)");
 
@@ -83,9 +83,11 @@ class AiAcademicContextBuilderTest {
         seed();
         UUID current = UUID.randomUUID();
         Timestamp t0 = Timestamp.valueOf(LocalDateTime.of(2026, 11, 1, 9, 0));
-        jdbc.update("INSERT INTO ai_conversations VALUES ('old', ?, 'Retake MAE101', ?, ?)", studentId.toString(), t0, t0);
+        jdbc.update("INSERT INTO ai_conversations VALUES ('old', ?, 'Retake MAE101', ?, ?, 'ACTIVE')", studentId.toString(), t0,
+                t0);
         jdbc.update("INSERT INTO ai_messages VALUES ('m0', 'old', 'USER', 'How do I pass MAE101 next time?', FALSE, ?)", t0);
-        jdbc.update("INSERT INTO ai_conversations VALUES (?, ?, 'Now', ?, ?)", current.toString(), studentId.toString(), t0, t0);
+        jdbc.update("INSERT INTO ai_conversations VALUES (?, ?, 'Now', ?, ?, 'ACTIVE')", current.toString(), studentId.toString(),
+                t0, t0);
         for (int i = 0; i < 4; i++) {
             jdbc.update("INSERT INTO ai_messages VALUES (?, ?, ?, ?, FALSE, ?)", "m" + (i + 1), current.toString(),
                     i % 2 == 0 ? "USER" : "ASSISTANT", "turn " + i, Timestamp.valueOf(LocalDateTime.of(2026, 11, 2, 9, i)));
