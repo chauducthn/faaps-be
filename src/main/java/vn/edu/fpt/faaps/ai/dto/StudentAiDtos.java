@@ -90,8 +90,14 @@ public class StudentAiDtos {
     ) {}
 
     public record SendAiMessageDto(
-            @NotBlank String content
-    ) {}
+            @NotBlank String content,
+            /** The FAAPS page the student is on while chatting, e.g. "Study Journey (/student/study-journey)". */
+            @jakarta.validation.constraints.Size(max = 200) String currentPage
+    ) {
+        public SendAiMessageDto(String content) {
+            this(content, null);
+        }
+    }
 
     public record SendAiMessageResultDto(
             AiChatMessageDto userMessage,

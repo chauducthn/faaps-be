@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -46,6 +47,12 @@ public class StudentAiController {
     @GetMapping("/conversations")
     public List<AiConversationDto> listConversations(@AuthenticationPrincipal AuthSession student) {
         return studentAiService.listConversations(student.id());
+    }
+
+    @DeleteMapping("/conversations/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteConversation(@PathVariable UUID id, @AuthenticationPrincipal AuthSession student) {
+        studentAiService.deleteConversation(id, student.id());
     }
 
     @PostMapping("/conversations")
@@ -89,8 +96,9 @@ public class StudentAiController {
             @PathVariable UUID id,
             @AuthenticationPrincipal AuthSession student,
             @RequestParam(value = "content", required = false, defaultValue = "") String content,
-            @RequestParam("file") MultipartFile file) {
-        return studentAiService.sendMessageWithAttachment(id, student.id(), content, file);
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "currentPage", required = false) String currentPage) {
+        return studentAiService.sendMessageWithAttachment(id, student.id(), content, file, currentPage);
     }
 
     @PatchMapping("/messages/{id}/feedback")

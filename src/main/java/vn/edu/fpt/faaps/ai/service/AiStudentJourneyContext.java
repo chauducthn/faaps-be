@@ -280,6 +280,7 @@ final class AiStudentJourneyContext {
         try {
             List<String[]> chats = jdbc.query("""
                     SELECT id, title FROM ai_conversations WHERE user_id = ? AND id <> ?
+                      AND (status IS NULL OR status <> 'DELETED')
                     ORDER BY COALESCE(last_message_at, created_at) DESC LIMIT 3
                     """, (rs, rowNum) -> new String[] {rs.getString("id"), rs.getString("title")},
                     studentId.toString(), currentConversationId == null ? "" : currentConversationId.toString());

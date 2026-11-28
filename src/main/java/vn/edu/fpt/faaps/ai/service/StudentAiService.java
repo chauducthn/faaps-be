@@ -64,7 +64,8 @@ public class StudentAiService {
         return jdbc.query("""
                 SELECT c.id, c.user_id, c.title, c.status, c.last_message_at, c.created_at,
                        (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS msg_count
-                FROM ai_conversations c WHERE c.user_id = ?
+                FROM ai_conversations c WHERE c.user_id = ? AND (c.status IS NULL OR c.status <> 'DELETED')
+                  AND EXISTS (SELECT 1 FROM ai_messages m WHERE m.conversation_id = c.id)
                 ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
                 """, (rs, rowNum) -> {
             Timestamp lastMsg = rs.getTimestamp("last_message_at");
@@ -117,17 +118,33 @@ public class StudentAiService {
 
     @Transactional
     public SendAiMessageResultDto sendMessage(UUID conversationId, UUID studentId, SendAiMessageDto body) {
-        return processMessage(conversationId, studentId, body.content(), null);
+        return processMessage(conversationId, studentId, body.content(), null, body.currentPage());
     }
 
     @Transactional
     public SendAiMessageResultDto sendMessageWithAttachment(
             UUID conversationId, UUID studentId, String content, MultipartFile file) {
-        return processMessage(conversationId, studentId, content, file);
+        return sendMessageWithAttachment(conversationId, studentId, content, file, null);
+    }
+
+    @Transactional
+    public SendAiMessageResultDto sendMessageWithAttachment(
+            UUID conversationId, UUID studentId, String content, MultipartFile file, String currentPage) {
+        return processMessage(conversationId, studentId, content, file, currentPage);
+    }
+
+    /** One line about the page the student has open, so "this page" or "what I see here" makes sense. */
+    private static String currentPageContext(String currentPage) {
+        if (currentPage == null || currentPage.isBlank()) {
+            return "";
+        }
+        String page = currentPage.replaceAll("[\\r\\n]+", " ").strip();
+        return "The student is chatting from this FAAPS page: "
+                + (page.length() > 120 ? page.substring(0, 120) : page) + "\n";
     }
 
     private SendAiMessageResultDto processMessage(
-            UUID conversationId, UUID studentId, String rawContent, MultipartFile file) {
+            UUID conversationId, UUID studentId, String rawContent, MultipartFile file, String currentPage) {
         chatSupport.verifyConversationOwner(conversationId, studentId);
         String text = rawContent == null ? "" : rawContent.strip();
         if (text.isEmpty() && (file == null || file.isEmpty())) {
@@ -141,6 +158,7 @@ public class StudentAiService {
         List<GeminiGateway.Turn> history = contextBuilder.loadConversationMemory(conversationId);
         var courseResources = resources.find(studentId, text);
         String academicContext = contextBuilder.buildStudentContext(studentId, conversationId, storedUserContent)
+                + currentPageContext(currentPage)
                 + AiCourseResources.toContext(courseResources)
                 + (attachment != null ? attachment.extraContext() : "");
 
@@ -203,6 +221,48 @@ public class StudentAiService {
                 answerContent, category, false, isFallback, null, configId, List.of(), null, null,
                 StudentAiChatSupport.iso(replyTs), courseResources, toolSession.proposal());
         return new SendAiMessageResultDto(userMsg, assistantMsg);
+    }
+
+    /**
+     * Deletes a chat with its messages, attachments and roadmap proposals. A chat with a report waiting for
+     * admin review is only hidden from the student (and from the advisor's memory), so the evidence stays.
+     */
+    @Transactional
+    public void deleteConversation(UUID conversationId, UUID studentId) {
+        chatSupport.verifyConversationOwner(conversationId, studentId);
+        String id = conversationId.toString();
+        if (countQuietly("SELECT COUNT(*) FROM ai_response_reports WHERE conversation_id = ?", id)
+                + countQuietly("""
+                        SELECT COUNT(*) FROM ai_reported_messages r JOIN ai_messages m ON m.id = r.message_id
+                        WHERE m.conversation_id = ?
+                        """, id) > 0) {
+            jdbc.update("UPDATE ai_conversations SET status = 'DELETED' WHERE id = ?", id);
+            return;
+        }
+        String messageIds = "SELECT id FROM ai_messages WHERE conversation_id = ?";
+        for (String sql : List.of(
+                "DELETE FROM ai_message_attachments WHERE message_id IN (" + messageIds + ")",
+                "DELETE FROM ai_plan_proposals WHERE message_id IN (" + messageIds + ")",
+                "DELETE FROM ai_message_sources WHERE message_id IN (" + messageIds + ")",
+                "UPDATE ai_usage_logs SET message_id = NULL WHERE message_id IN (" + messageIds + ")",
+                "UPDATE ai_knowledge_candidates SET conversation_id = NULL WHERE conversation_id = ?")) {
+            try {
+                jdbc.update(sql, id);
+            } catch (org.springframework.dao.DataAccessException ignored) {
+                // Optional table missing in this schema.
+            }
+        }
+        jdbc.update("DELETE FROM ai_messages WHERE conversation_id = ?", id);
+        jdbc.update("DELETE FROM ai_conversations WHERE id = ?", id);
+    }
+
+    private int countQuietly(String sql, String id) {
+        try {
+            Integer n = jdbc.queryForObject(sql, Integer.class, id);
+            return n == null ? 0 : n;
+        } catch (org.springframework.dao.DataAccessException ex) {
+            return 0;
+        }
     }
 
     @Transactional

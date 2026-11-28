@@ -69,7 +69,8 @@ final class StudentAiChatSupport {
 
     void verifyConversationOwner(UUID conversationId, UUID studentId) {
         Integer count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ai_conversations WHERE id = ? AND user_id = ?",
+                "SELECT COUNT(*) FROM ai_conversations WHERE id = ? AND user_id = ? "
+                        + "AND (status IS NULL OR status <> 'DELETED')",
                 Integer.class, conversationId.toString(), studentId.toString());
         if (count == null || count == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Conversation not found or unauthorized");
