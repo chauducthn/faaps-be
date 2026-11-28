@@ -306,7 +306,7 @@ INSERT INTO ai_configurations (
   retrieval_top_k, similarity_threshold, timeout_seconds, daily_request_limit,
   system_prompt, fallback_message, is_active
 )
-SELECT UUID(), 'Default Gemini Academic Advisor Chat', 'GEMINI', 'gemini-2.5-flash', 'CHAT',
+SELECT UUID(), 'Default Gemini Academic Advisor Chat', 'GEMINI', 'gemini-3-flash-preview', 'CHAT',
   0.40, 2048, 5, 0.6500, 30, 50,
   'You are FAAPS AI Academic Advisor for FPT University Ho Chi Minh City. Provide accurate, supportive guidance on curriculum prerequisites, GPA improvement, and study planning.',
   'The AI Academic Assistant is temporarily busy. Please try again shortly or submit an advising request to your academic advisor.',

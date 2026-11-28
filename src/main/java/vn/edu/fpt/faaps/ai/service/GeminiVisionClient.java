@@ -19,7 +19,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class GeminiVisionClient {
     private static final Logger log = LoggerFactory.getLogger(GeminiVisionClient.class);
-    private static final String DEFAULT_MODEL = "gemini-2.5-flash";
+    private static final String DEFAULT_MODEL = "gemini-3-flash-preview";
 
     private final HttpClient client;
     private final ObjectMapper json;
@@ -94,9 +94,6 @@ public class GeminiVisionClient {
     }
 
     private static String resolveModel(String model) {
-        if (model != null && model.matches("gemini-[a-zA-Z0-9.-]+") && !model.startsWith("gemini-1.")) {
-            return model;
-        }
-        return DEFAULT_MODEL;
+        return model == null || model.isBlank() ? DEFAULT_MODEL : GeminiGateway.resolveGeminiModel(model);
     }
 }

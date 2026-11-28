@@ -71,6 +71,19 @@ public class StudentAiController {
         return studentAiService.sendMessage(id, student.id(), body);
     }
 
+    /** Applies a roadmap change the AI advisor proposed: it becomes the student's custom roadmap. */
+    @PostMapping("/proposals/{id}/apply")
+    public vn.edu.fpt.faaps.ai.dto.StudentAiDtos.AiPlanProposalDto applyProposal(
+            @PathVariable String id, @AuthenticationPrincipal AuthSession student) {
+        return studentAiService.applyProposal(student.id(), id);
+    }
+
+    @PostMapping("/proposals/{id}/dismiss")
+    public vn.edu.fpt.faaps.ai.dto.StudentAiDtos.AiPlanProposalDto dismissProposal(
+            @PathVariable String id, @AuthenticationPrincipal AuthSession student) {
+        return studentAiService.dismissProposal(student.id(), id);
+    }
+
     @PostMapping(value = "/conversations/{id}/messages/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public SendAiMessageResultDto sendMessageWithAttachment(
             @PathVariable UUID id,

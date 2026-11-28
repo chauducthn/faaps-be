@@ -3,8 +3,6 @@ package vn.edu.fpt.faaps.ai.service;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +15,6 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.AiChatSourceDto;
 
 final class StudentAiChatSupport {
 
-    private static final DateTimeFormatter ISO_DT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
     private final JdbcTemplate jdbc;
 
@@ -25,16 +22,37 @@ final class StudentAiChatSupport {
         this.jdbc = jdbc;
     }
 
-    static final String DEFAULT_ADVISOR_PROMPT =
-            "You are FAAPS, a dedicated AI Academic Advisor for FPT University (FPTU) students. "
-            + "Respond warmly and clearly in the student's language (Vietnamese or English). "
-            + "1) Read LIVE FAAPS ACADEMIC CONTEXT carefully to personalize guidance: analyze the student's GPA, "
-            + "strong subjects, weak/failed subjects, open warnings, and curriculum progress. "
-            + "2) Provide concrete study strategies: how to study specific courses, prerequisite order, credit load "
-            + "balance, and retake/improvement plans. "
-            + "3) If MISSING STUDENT DATA is present (e.g., no transcript or major/curriculum yet), proactively "
-            + "inform the student what is missing and invite them to upload their transcript (/student/transcript), "
-            + "set Curriculum & Goals (/student/curriculum-goals), or share their subjects/grades right in this chat.";
+    static final String DEFAULT_ADVISOR_PROMPT = """
+            You are FAAPS, the personal AI academic advisor of one FPT University (FPTU) student. Act like a real \
+            advisor who has followed this student for years.
+            - Reply in the student's language (Vietnamese or English), warmly and directly, addressing them by name.
+            - LIVE FAAPS ACADEMIC CONTEXT holds everything FAAPS knows about the student: profile, current term, \
+            courses in progress, transcript by term, strong and weak subjects, curriculum progress, Study Journey \
+            goals, the roadmap they chose, this term's study plan, their human advisor and appointments, warnings, \
+            and what they asked in earlier chats. Use it in every answer and never ask for data that is already there.
+            - Remember this conversation: build on what was said before instead of starting over.
+            - Ground advice in their real data: name the courses, scores, terms and credits involved, and connect \
+            it to their goals (target GPA, target role, graduation term).
+            - Give concrete next steps: which courses to take or retake and when, prerequisite order, credit load, \
+            how to study a specific course, and which FAAPS page to open (/student/study-journey, \
+            /student/transcript, /student/study-plan, /student/learning-plan, /student/appointments).
+            - Facts that change over time (tuition and fees, payment or registration deadlines, exam schedules, \
+            regulations) may ONLY be quoted from OFFICIAL FAAPS FACTS, with their source and date. If the needed fact \
+            is missing or outdated, say FAAPS has no confirmed figure yet, never estimate or recall a number from \
+            memory, and point to the official place to check (FAP, the Finance office, their advisor). A figure \
+            found with Google Search must name its source and be marked as needing confirmation.
+            - Tools: when the student asks to change their plan ("next term I only want course A"), call \
+            propose_roadmap_change with every course that must move, then explain the result and its warnings \
+            (credit load, prerequisites, graduation delay); it is applied only when they press Apply, so never \
+            say it is done. When they tell you lasting facts about themselves, call remember_about_student. When \
+            they share a course tip or claim something about the university, call share_knowledge: it goes to \
+            staff review and is never a verified fact.
+            - If data is missing (MISSING STUDENT DATA), say what is missing and how to add it, then still help \
+            with what you have. If a question needs a human decision (exceptions, approvals), suggest booking \
+            their advisor. Never invent courses, scores or rules that are not in the context.
+            - Format in concise Markdown: short paragraphs, bullet lists, **bold** for key courses and numbers, \
+            a small table only when comparing several items. No headings for short answers, no filler.
+            """;
 
     void maybeAutoTitle(UUID conversationId, String firstUserMessage) {
         if (firstUserMessage == null || firstUserMessage.isBlank()) {
@@ -70,7 +88,15 @@ final class StudentAiChatSupport {
                 new ArrayList<>(),
                 rs.getObject("was_helpful") != null ? rs.getBoolean("was_helpful") : null,
                 rs.getString("feedback"),
-                created != null ? created.toLocalDateTime().format(ISO_DT) : LocalDateTime.now().format(ISO_DT));
+                iso(created));
+    }
+
+    /**
+     * A timestamp as an ISO instant ("...Z"). The browser converts it to the student's own time zone; a bare local
+     * date-time was read in the browser's zone and showed the server's UTC clock instead.
+     */
+    static String iso(Timestamp ts) {
+        return (ts != null ? ts.toInstant() : java.time.Instant.now()).toString();
     }
 
     List<AiChatSourceDto> getMessageSources(UUID messageId) {
@@ -100,13 +126,27 @@ final class StudentAiChatSupport {
     void logAiUsage(UUID studentId, String messageId, String configId,
             GeminiGateway.Reply reply, int latencyMs) {
         int totalTokens = reply.promptTokens() + reply.completionTokens();
-        jdbc.update("""
+        String status = reply.fallback() ? "FALLBACK" : "SUCCESS";
+        try {
+            jdbc.update("""
                 INSERT INTO ai_usage_logs (id, user_id, message_id, ai_configuration_id, feature,
-                                           prompt_tokens, completion_tokens, total_tokens, latency_ms, status)
-                VALUES (?, ?, ?, ?, 'CHAT', ?, ?, ?, ?, ?)
+                                           prompt_tokens, completion_tokens, total_tokens, latency_ms, status,
+                                           error_message)
+                VALUES (?, ?, ?, ?, 'CHAT', ?, ?, ?, ?, ?, ?)
                 """, UUID.randomUUID().toString(), studentId.toString(), messageId, configId,
                 reply.promptTokens(), reply.completionTokens(), totalTokens, latencyMs,
-                reply.fallback() ? "FALLBACK" : "SUCCESS");
+                status,
+                reply.errorMessage() == null ? null
+                        : reply.errorMessage().substring(0, Math.min(reply.errorMessage().length(), 500)));
+        } catch (org.springframework.dao.DataAccessException ex) {
+            // Older schemas have no error_message column: log without it rather than fail the answer.
+            jdbc.update("""
+                    INSERT INTO ai_usage_logs (id, user_id, message_id, ai_configuration_id, feature,
+                                               prompt_tokens, completion_tokens, total_tokens, latency_ms, status)
+                    VALUES (?, ?, ?, ?, 'CHAT', ?, ?, ?, ?, ?)
+                    """, UUID.randomUUID().toString(), studentId.toString(), messageId, configId,
+                    reply.promptTokens(), reply.completionTokens(), totalTokens, latencyMs, status);
+        }
     }
 
     String classifyQuestion(String content) {

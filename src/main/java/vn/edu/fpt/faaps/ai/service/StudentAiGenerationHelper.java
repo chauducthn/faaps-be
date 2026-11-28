@@ -17,18 +17,35 @@ final class StudentAiGenerationHelper {
 
     GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
             String academicContext, List<GeminiGateway.Turn> history, String userContent) {
+        return generateWithFallback(configs, academicContext, history, userContent, false);
+    }
+
+    GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
+            String academicContext, List<GeminiGateway.Turn> history, String userContent, boolean webSearch) {
+        return generateWithFallback(configs, academicContext, history, userContent, webSearch, null);
+    }
+
+    /**
+     * {@code webSearch}: let Gemini search Google for external study materials. {@code tools}: let it call the
+     * advisor tools (not combined with web search, which Google does not allow in one request). Gemini only.
+     */
+    GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
+            String academicContext, List<GeminiGateway.Turn> history, String userContent, boolean webSearch,
+            GeminiGateway.ToolHandler tools) {
         if (configs.isEmpty()) {
-            GeminiGateway.Reply reply = gemini.generate(new GeminiGateway.Request(
-                    "GEMINI", null, null, DEFAULT_SYSTEM_PROMPT + academicContext, history, userContent, 0.5, 4096, 30));
+            GeminiGateway.Reply reply = call(new GeminiGateway.Request(
+                    "GEMINI", null, null, DEFAULT_SYSTEM_PROMPT + academicContext, history, userContent, 0.5, 4096, 30,
+                    webSearch), tools);
             return new GenerationOutcome(reply, null);
         }
         GeminiGateway.Reply lastReply = GeminiGateway.Reply.unavailable();
         for (StudentAiChatSupport.AiConfigModel cfg : configs) {
             String prompt = (cfg.systemPrompt() == null || cfg.systemPrompt().isBlank()
                     ? DEFAULT_SYSTEM_PROMPT : cfg.systemPrompt()) + academicContext;
-            GeminiGateway.Reply reply = gemini.generate(new GeminiGateway.Request(
+            GeminiGateway.Reply reply = call(new GeminiGateway.Request(
                     cfg.provider(), cfg.modelName(), secretStore.findRawKey(cfg.id()),
-                    prompt, history, userContent, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds()));
+                    prompt, history, userContent, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds(),
+                    webSearch && !"OPENROUTER".equalsIgnoreCase(cfg.provider())), tools);
             if (!reply.fallback()) {
                 return new GenerationOutcome(reply, cfg);
             }
@@ -37,9 +54,23 @@ final class StudentAiGenerationHelper {
         return new GenerationOutcome(lastReply, configs.get(0));
     }
 
+    private GeminiGateway.Reply call(GeminiGateway.Request request, GeminiGateway.ToolHandler tools) {
+        return tools == null || request.webSearch()
+                ? gemini.generate(request)
+                : gemini.generateWithTools(request, AiAdvisorTools.specs(), tools);
+    }
+
     String resolveAnswerContent(GeminiGateway.Reply reply, StudentAiChatSupport.AiConfigModel activeConfig) {
         if (!reply.fallback()) {
             return reply.text();
+        }
+        if (reply.rateLimited()) {
+            // Say why instead of a generic "unavailable": the key's quota is used up, which a wait may fix.
+            return reply.retryAfterSeconds() > 0 && reply.retryAfterSeconds() <= 120
+                    ? "AI Advisor đang tạm hết lượt gọi (giới hạn của API key). Bạn thử gửi lại sau khoảng "
+                            + reply.retryAfterSeconds() + " giây nhé."
+                    : "AI Advisor đã dùng hết lượt gọi miễn phí của API key cho hôm nay. Vui lòng thử lại sau, "
+                            + "hoặc báo admin nâng cấp gói / đổi model trong AI Configuration.";
         }
         if (activeConfig != null && activeConfig.fallbackMessage() != null && !activeConfig.fallbackMessage().isBlank()) {
             return activeConfig.fallbackMessage();

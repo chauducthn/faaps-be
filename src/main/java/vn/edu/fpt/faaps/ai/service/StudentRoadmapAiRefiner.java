@@ -23,7 +23,7 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.StudyRoadmapDto;
  * {@link StudentRoadmapArranger} before anyone sees it, so a wrong answer can never produce an invalid plan.
  */
 final class StudentRoadmapAiRefiner {
-    private static final String DEFAULT_MODEL = "gemini-2.5-flash";
+    private static final String DEFAULT_MODEL = "gemini-3-flash-preview";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String SYSTEM_PROMPT = """
             You are an academic planner at FPT University (Vietnam). You improve a student's term-by-term study \
