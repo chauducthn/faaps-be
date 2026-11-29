@@ -17,8 +17,8 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.*;
 @Service
 public class StudentAiService {
     private static final String PROPOSAL_ONLY_REPLY = """
-            Mình đã chuẩn bị đề xuất thay đổi lộ trình bên dưới. Hãy xem các thay đổi và cảnh báo, rồi bấm \
-            **Apply to my roadmap** nếu bạn đồng ý (lộ trình chỉ thay đổi khi bạn bấm).""";
+            I prepared the change below. Check the changes and warnings, then press the button on the card if you \
+            agree (nothing changes until you press it).""";
     private static final String WEB_SEARCH_NOTE = """
             The student is asking for study materials. Use Google Search to find good external resources too \
             (textbooks, free courses, videos, practice sites, official docs) that match this course and level, \
@@ -36,28 +36,42 @@ public class StudentAiService {
     @Autowired
     public StudentAiService(JdbcTemplate jdbc, GeminiGateway gemini, AiSecretStore secretStore,
             @Autowired(required = false) TranscriptImportService transcriptImport,
-            @Autowired(required = false) GeminiVisionClient visionClient) {
+            @Autowired(required = false) GeminiVisionClient visionClient,
+            @Autowired(required = false) vn.edu.fpt.faaps.academic.service.StudentAcademicService academics) {
         this.jdbc = jdbc;
         this.chatSupport = new StudentAiChatSupport(jdbc);
-        this.roadmaps = new StudentRoadmapService(jdbc, new StudentRoadmapAiRefiner(gemini, secretStore, chatSupport));
+        this.roadmaps = new StudentRoadmapService(jdbc, new StudentRoadmapAiRefiner(gemini, secretStore, chatSupport),
+                academics == null ? null : id -> academics.curriculumCourses(id).stream()
+                        .filter(c -> c.code() != null)
+                        .map(c -> new RoadmapPlacementSync.PlanCourse(c.code().strip(), c.semesterNumber(),
+                                c.satisfiedViaCode() != null))
+                        .toList());
         this.contextBuilder = new AiAcademicContextBuilder(jdbc);
         this.generator = new StudentAiGenerationHelper(gemini, secretStore);
         this.attachments = new StudentAiAttachmentHelper(transcriptImport, visionClient);
         this.resources = new AiCourseResources(jdbc);
-        this.tools = new AiAdvisorTools(jdbc, roadmaps, new AiKnowledgeStore(jdbc));
+        this.tools = new AiAdvisorTools(jdbc, roadmaps, new AiKnowledgeStore(jdbc),
+                new vn.edu.fpt.faaps.academic.service.StudentCourseGradeService(jdbc),
+                academics == null ? null : id -> {
+                    java.util.Set<String> codes = new java.util.LinkedHashSet<>();
+                    for (var c : academics.curriculumCourses(id)) {
+                        if (c.code() != null) codes.add(c.code().strip().toUpperCase(java.util.Locale.ROOT));
+                    }
+                    return codes;
+                });
     }
 
     public StudentAiService(JdbcTemplate jdbc, GeminiGateway gemini, AiSecretStore secretStore) {
-        this(jdbc, gemini, secretStore, null, null);
+        this(jdbc, gemini, secretStore, null, null, null);
     }
 
     public StudentAiService(JdbcTemplate jdbc, GeminiGateway gemini) {
-        this(jdbc, gemini, new AiSecretStore(jdbc), null, null);
+        this(jdbc, gemini, new AiSecretStore(jdbc), null, null, null);
     }
 
     StudentAiService(JdbcTemplate jdbc) {
         this(jdbc, new GeminiGateway("", new com.fasterxml.jackson.databind.ObjectMapper()),
-                new AiSecretStore(jdbc), null, null);
+                new AiSecretStore(jdbc), null, null, null);
     }
 
     public List<AiConversationDto> listConversations(UUID studentId) {
@@ -118,7 +132,13 @@ public class StudentAiService {
 
     @Transactional
     public SendAiMessageResultDto sendMessage(UUID conversationId, UUID studentId, SendAiMessageDto body) {
-        return processMessage(conversationId, studentId, body.content(), null, body.currentPage());
+        return processMessage(conversationId, studentId, body.content(), null, body.currentPage(), null);
+    }
+
+    /** Like {@link #sendMessage}, writing the answer to {@code onDelta} as the model produces it. */
+    public SendAiMessageResultDto sendMessageStreaming(UUID conversationId, UUID studentId, SendAiMessageDto body,
+            java.util.function.Consumer<String> onDelta) {
+        return processMessage(conversationId, studentId, body.content(), null, body.currentPage(), onDelta);
     }
 
     @Transactional
@@ -130,7 +150,7 @@ public class StudentAiService {
     @Transactional
     public SendAiMessageResultDto sendMessageWithAttachment(
             UUID conversationId, UUID studentId, String content, MultipartFile file, String currentPage) {
-        return processMessage(conversationId, studentId, content, file, currentPage);
+        return processMessage(conversationId, studentId, content, file, currentPage, null);
     }
 
     /** One line about the page the student has open, so "this page" or "what I see here" makes sense. */
@@ -144,7 +164,8 @@ public class StudentAiService {
     }
 
     private SendAiMessageResultDto processMessage(
-            UUID conversationId, UUID studentId, String rawContent, MultipartFile file, String currentPage) {
+            UUID conversationId, UUID studentId, String rawContent, MultipartFile file, String currentPage,
+            java.util.function.Consumer<String> onDelta) {
         chatSupport.verifyConversationOwner(conversationId, studentId);
         String text = rawContent == null ? "" : rawContent.strip();
         if (text.isEmpty() && (file == null || file.isEmpty())) {
@@ -181,9 +202,10 @@ public class StudentAiService {
             academicContext += WEB_SEARCH_NOTE;
         }
         academicContext += tools.proposalStatusContext(studentId);
+        academicContext += tools.gradeSheetContext(studentId, text);
         AiAdvisorTools.Session toolSession = tools.session(studentId, conversationId, assistantMsgId);
         var outcome = generator.generateWithFallback(activeConfigs, academicContext, history, storedUserContent,
-                webSearch, toolSession);
+                webSearch, toolSession, onDelta);
         if (!outcome.reply().fallback()) {
             courseResources = new java.util.ArrayList<>(courseResources);
             courseResources.addAll(AiCourseResources.fromWeb(outcome.reply().web()));

@@ -38,10 +38,56 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.StudyRoadmapDto;
 @RequestMapping({"/api/student/ai", "/student/ai"})
 public class StudentAiController {
 
+    /**
+     * Writes the streamed events. The application's own mapper is Jackson 3 and not injectable as this type; the
+     * message DTOs hold their dates as ISO strings, so the JSON is the same as the REST responses.
+     */
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper()
+            .findAndRegisterModules()
+            .disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
     private final StudentAiService studentAiService;
 
     public StudentAiController(StudentAiService studentAiService) {
         this.studentAiService = studentAiService;
+    }
+
+    /**
+     * Sends a message and streams the answer as server-sent events while the model writes it:
+     * {@code delta} ({"text": "..."}) for each piece, {@code reset} when the text so far must be discarded,
+     * then {@code done} with the saved question and answer (as {@code POST /messages} returns them), or
+     * {@code error} ({"message": "..."}). Written on the request thread and flushed per event, so proxies pass
+     * each piece on at once (nginx is told not to buffer).
+     */
+    @PostMapping(value = "/conversations/{id}/messages/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public void streamMessage(
+            @PathVariable UUID id,
+            @AuthenticationPrincipal AuthSession student,
+            @Valid @RequestBody SendAiMessageDto body,
+            jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        response.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
+        response.setCharacterEncoding("UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        java.io.PrintWriter out = response.getWriter();
+        java.util.function.BiConsumer<String, Object> send = (event, data) -> {
+            try {
+                out.write("event: " + event + "\ndata: " + JSON.writeValueAsString(data) + "\n\n");
+                out.flush();
+                response.flushBuffer();
+            } catch (Exception ignored) {
+                // The student closed the chat: the answer is still saved.
+            }
+        };
+        try {
+            var result = studentAiService.sendMessageStreaming(id, student.id(), body,
+                    piece -> send.accept(piece == null ? "reset" : "delta", piece == null ? Map.of() : Map.of("text", piece)));
+            send.accept("done", result);
+        } catch (Exception ex) {
+            String message = ex instanceof org.springframework.web.server.ResponseStatusException rse && rse.getReason() != null
+                    ? rse.getReason() : ex.getMessage() == null ? "Unable to send the message." : ex.getMessage();
+            send.accept("error", Map.of("message", message));
+        }
     }
 
     @GetMapping("/conversations")

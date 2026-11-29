@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.academic.service.CourseWorkloadService;
+import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.StudyGuideDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.CustomRoadmapTermDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GenerateRoadmapDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapCourseDto;
@@ -47,10 +48,37 @@ class StudentRoadmapService {
     }
 
     StudentRoadmapService(JdbcTemplate jdbc, StudentRoadmapAiRefiner refiner) {
+        this(jdbc, refiner, null);
+    }
+
+    /** {@code curriculum}: the student's curriculum as the portal shows it, for placing the followed roadmap. */
+    StudentRoadmapService(JdbcTemplate jdbc, StudentRoadmapAiRefiner refiner,
+            java.util.function.Function<UUID, List<RoadmapPlacementSync.PlanCourse>> curriculum) {
         this.store = new StudentRoadmapStore(jdbc);
         this.versions = new StudentRoadmapVersionStore(jdbc);
         this.refiner = refiner;
         this.jdbc = jdbc;
+        this.placements = new RoadmapPlacementSync(jdbc, curriculum);
+    }
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StudentRoadmapService.class);
+    private final RoadmapPlacementSync placements;
+
+    /**
+     * The roadmap the student follows drives their curriculum plan (Draft, Plan terms, Course Pool). A failure
+     * here never undoes the roadmap: it is logged and the plan keeps its placements.
+     */
+    private void followInPlan(UUID studentId, StudyRoadmapDto roadmap) {
+        try {
+            placements.apply(studentId, roadmap);
+        } catch (RuntimeException ex) {
+            log.warn("Could not apply the followed roadmap to the curriculum plan of {}: {}", studentId, ex.toString());
+        }
+    }
+
+    /** What following {@code roadmap} would write to the curriculum plan (for checks; writes nothing). */
+    List<RoadmapPlacementSync.Placement> planPlacements(UUID studentId, StudyRoadmapDto roadmap) {
+        return placements.plan(studentId, roadmap);
     }
 
     private int defaultMaxCredits() {
@@ -187,11 +215,20 @@ class StudentRoadmapService {
                     .forEach((id, w) -> workload.put(id, w == null ? "UNKNOWN" : w.level()));
         } catch (RuntimeException ignored) { /* workload is a hint only */ }
 
-        StudentRoadmapAiRefiner.Proposal proposal = refiner.propose(system,
-                new StudentRoadmapAiRefiner.Goals(input == null ? null : input.orientation(),
-                        input == null ? null : input.goal(), input == null ? null : input.targetGpa(),
-                        state.currentGpa(), target),
-                workload, maxCredits, allowedTerms);
+        StudentRoadmapAiRefiner.Goals goals = new StudentRoadmapAiRefiner.Goals(
+                input == null ? null : input.orientation(), input == null ? null : input.goal(),
+                input == null ? null : input.targetGpa(), state.currentGpa(), target);
+        // The per-course study guides are written by a second call, in parallel: they do not depend on the terms.
+        Map<String, String> courseInfo = courseInfo(ids);
+        java.util.concurrent.CompletableFuture<Map<String, StudyGuideDto>> guides =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return refiner.guides(system, goals, workload, courseInfo);
+                    } catch (RuntimeException ex) {
+                        return Map.of();
+                    }
+                });
+        StudentRoadmapAiRefiner.Proposal proposal = refiner.propose(system, goals, workload, maxCredits, allowedTerms);
         StudentRoadmapArranger.Result arranged = StudentRoadmapArranger.arrange(system, proposal.termByCourseId(),
                 proposal.reasonByCourseId(), proposal.methodByTerm(), open, satisfied, maxCredits,
                 StudentRoadmapArranger.Mode.REPAIR);
@@ -209,9 +246,89 @@ class StudentRoadmapService {
                 arranged.semesters().stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
                 arranged.semesters(), arranged.goalCheck(), warnings,
                 proposal.advice().isEmpty() ? system.studyMethods() : proposal.advice());
-        roadmap = scored(studentId, roadmap);
+        roadmap = withGuides(scored(studentId, roadmap), awaitGuides(guides));
         putVersion(studentId, StudentRoadmapVersionStore.AI, roadmap, null, false);
         return roadmap;
+    }
+
+    private static Map<String, StudyGuideDto> awaitGuides(
+            java.util.concurrent.CompletableFuture<Map<String, StudyGuideDto>> guides) {
+        try {
+            return guides.get(210, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception ex) {
+            return Map.of();
+        }
+    }
+
+    static Map<String, StudyGuideDto> guidesOf(StudyRoadmapDto roadmap) {
+        Map<String, StudyGuideDto> out = new HashMap<>();
+        for (RoadmapSemesterDto term : roadmap.semesters()) {
+            for (RoadmapCourseDto c : term.courses()) {
+                if (c.guide() != null) out.put(c.courseId(), c.guide());
+            }
+        }
+        return out;
+    }
+
+    /** The roadmap with each course's study guide attached (courses without one keep their short tip). */
+    static StudyRoadmapDto withGuides(StudyRoadmapDto roadmap, Map<String, StudyGuideDto> guides) {
+        if (guides.isEmpty()) {
+            return roadmap;
+        }
+        List<RoadmapSemesterDto> semesters = roadmap.semesters().stream().map(t -> new RoadmapSemesterDto(
+                t.semesterNumber(), t.semesterCode(), t.title(), t.totalCredits(), t.status(),
+                t.courses().stream().map(c -> guides.containsKey(c.courseId()) ? c.withGuide(guides.get(c.courseId()))
+                        : c).toList(),
+                t.note(), t.studyMethod(), t.targetGpa(), t.projectedCumulativeGpa(), t.semesterLabel())).toList();
+        return new StudyRoadmapDto(roadmap.id(), roadmap.studentId(), roadmap.title(), roadmap.summary(),
+                roadmap.generatedAt(), roadmap.modelName(), roadmap.confidenceScore(), roadmap.totalSemesters(),
+                roadmap.totalCredits(), semesters, roadmap.goalCheck(), roadmap.warnings(), roadmap.studyMethods(),
+                roadmap.completedTerms(), roadmap.currentTerm());
+    }
+
+    /**
+     * What the AI coach needs to know about each course: how it is graded (from the syllabus structure) and a
+     * short description of what it covers.
+     */
+    Map<String, String> courseInfo(List<String> courseIds) {
+        Map<String, String> out = new HashMap<>();
+        for (String id : courseIds) {
+            try {
+                Map<String, Object> row = jdbc.queryForMap(
+                        "SELECT grading_structure, description FROM courses WHERE id = ?", id);
+                StringBuilder sb = new StringBuilder();
+                var scheme = vn.edu.fpt.faaps.academic.service.GradingStructureParser.parse(
+                        (String) row.get("grading_structure"));
+                if (scheme.fromSyllabus()) {
+                    Map<String, String[]> parts = new java.util.LinkedHashMap<>();
+                    for (var c : scheme.components()) {
+                        String group = c.key().substring(0, c.key().indexOf('-'));
+                        String[] g = parts.computeIfAbsent(group, k -> new String[] {
+                                c.name().replaceFirst("\\s+\\d+$", ""), "0", c.mustBePositive() ? ">0"
+                                        : c.minScore() == null ? "" : ">=" + c.minScore().stripTrailingZeros().toPlainString()});
+                        g[1] = new java.math.BigDecimal(g[1]).add(c.weight()).toPlainString();
+                    }
+                    List<String> items = new ArrayList<>();
+                    for (String[] g : parts.values()) {
+                        items.add(g[0] + " " + new java.math.BigDecimal(g[1]).stripTrailingZeros().toPlainString() + "%"
+                                + (g[2].isEmpty() || ">0".equals(g[2]) ? "" : " (min " + g[2].substring(2) + ")"));
+                    }
+                    sb.append("graded by ").append(String.join(", ", items)).append("; pass mark ")
+                            .append(scheme.passMark().stripTrailingZeros().toPlainString());
+                }
+                Object description = row.get("description");
+                if (description != null && !description.toString().isBlank()) {
+                    String d = description.toString().replaceAll("\\s+", " ").strip();
+                    sb.append(sb.length() > 0 ? " | " : "").append(d, 0, Math.min(d.length(), 260));
+                }
+                if (sb.length() > 0) {
+                    out.put(id, sb.toString());
+                }
+            } catch (RuntimeException ignored) {
+                // Unknown course details only make the guide less specific.
+            }
+        }
+        return out;
     }
 
     /**
@@ -250,7 +367,8 @@ class StudentRoadmapService {
                 + " version.", LocalDateTime.now().format(ISO_DT), "CUSTOM", null, arranged.semesters().size(),
                 arranged.semesters().stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
                 arranged.semesters(), arranged.goalCheck(), arranged.notes(), base.roadmap().studyMethods());
-        roadmap = scored(studentId, roadmap);
+        // Keep the AI study guides of the version it was edited from.
+        roadmap = withGuides(scored(studentId, roadmap), guidesOf(base.roadmap()));
         putVersion(studentId, StudentRoadmapVersionStore.CUSTOM, roadmap, origin, true);
         return roadmap;
     }
@@ -324,6 +442,7 @@ class StudentRoadmapService {
         }
         versions.activate(studentId, normalized);
         store.save(studentId, withNewId(version.roadmap()));
+        followInPlan(studentId, version.roadmap());
         return versions(studentId);
     }
 
@@ -337,6 +456,7 @@ class StudentRoadmapService {
         if (activate || active == null || active.equals(kind)) {
             versions.activate(studentId, kind);
             store.save(studentId, roadmap);
+            followInPlan(studentId, roadmap);
         }
     }
 

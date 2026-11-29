@@ -58,8 +58,8 @@ final class AiAcademicContextBuilder {
             know all of it: never ask the student for information listed here, refer to it directly, and keep \
             track of where they are now: current term, courses in progress, chosen roadmap and goals. \
             Course and combo names are given next to their codes: use them, and never guess what a code means; \
-            if a name is not here, say you are not sure. Plan changes go through propose_roadmap_change and are \
-            applied only when the student confirms. Reply in concise Markdown.)
+            if a name is not here, say you are not sure. Plan, Draft and mark changes go through the propose_ tools \
+            and are applied only when the student confirms. Reply in concise Markdown.)
             """;
 
     private static final java.util.regex.Pattern COURSE_CODE =

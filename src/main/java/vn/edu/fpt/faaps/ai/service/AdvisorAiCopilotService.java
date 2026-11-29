@@ -125,12 +125,14 @@ public class AdvisorAiCopilotService {
 
         if (configs.isEmpty()) {
             reply = gemini.generate(new GeminiGateway.Request(
-                    "GEMINI", "gemini-3-flash-preview", null, systemPrompt, List.of(), prompt, 0.3, 1024, 30));
+                    "GEMINI", "gemini-3-flash-preview", null, systemPrompt, List.of(), prompt, 0.3, 1024, 30)
+                    .withReasoning(AiReasoning.ANALYSIS));
         } else {
             for (StudentAiChatSupport.AiConfigModel cfg : configs) {
                 reply = gemini.generate(new GeminiGateway.Request(
                         cfg.provider(), cfg.modelName(), secrets.findRawKey(cfg.id()),
-                        systemPrompt, List.of(), prompt, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds()));
+                        systemPrompt, List.of(), prompt, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds())
+                        .withReasoning(AiReasoning.ANALYSIS));
                 if (!reply.fallback()) {
                     usedConfigId = cfg.id();
                     break;
