@@ -223,6 +223,99 @@ class GeminiGatewayTest {
         }
     }
 
+    @Test
+    void theAdvisorToolsIncludeTheDraftAndGradeActions() {
+        var names = AiAdvisorTools.specs().stream().map(GeminiGateway.ToolSpec::name).toList();
+        assertTrue(names.containsAll(java.util.List.of("propose_roadmap_change", "get_grade_sheet",
+                "propose_draft_change", "propose_grade_update")), names.toString());
+    }
+
+    @Test
+    void openRouterRunsToolCallsAndSendsTheResultsBack() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> bodies = new java.util.ArrayList<>();
+        server.createContext("/chat", exchange -> {
+            String sent = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(sent);
+            String body = bodies.size() == 1
+                    ? "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call-1\","
+                            + "\"type\":\"function\",\"function\":{\"name\":\"propose_grade_update\",\"arguments\":"
+                            + "\"{\\\"course_code\\\":\\\"JPD123\\\",\\\"final_score\\\":7,\\\"passed\\\":true}\"}}]}}],"
+                            + "\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}"
+                    : "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Press Apply to save it.\"}}]}";
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            URI chat = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            var gateway = new GeminiGateway("", "or-key", new ObjectMapper(), HttpClient.newHttpClient(), chat, chat);
+            String[] seen = new String[1];
+            var req = new GeminiGateway.Request("OPENROUTER", "google/gemini-3.8-flash", null, "system", java.util.List.of(),
+                    "I passed JPD123 with 7", null, null, 30);
+            var reply = gateway.generateWithTools(req, AiAdvisorTools.specs(), (name, args) -> {
+                seen[0] = name + ":" + args.path("course_code").asText() + ":" + args.path("final_score").asInt()
+                        + ":" + args.path("passed").asBoolean();
+                return java.util.Map.of("proposal_id", "p1");
+            });
+            assertEquals("Press Apply to save it.", reply.text());
+            assertEquals("propose_grade_update:JPD123:7:true", seen[0]);
+            assertEquals(12, reply.promptTokens() + reply.completionTokens());
+            // Tools go out in OpenAI form with lower-case JSON Schema types.
+            assertTrue(bodies.get(0).contains("\"type\":\"function\""), bodies.get(0));
+            assertTrue(bodies.get(0).contains("\"propose_draft_change\""), bodies.get(0));
+            assertTrue(bodies.get(0).contains("\"type\":\"object\"") && !bodies.get(0).contains("\"OBJECT\""), bodies.get(0));
+            // The model's tool call goes back, then the result as a tool message.
+            assertTrue(bodies.get(1).contains("\"tool_calls\""), bodies.get(1));
+            assertTrue(bodies.get(1).contains("\"role\":\"tool\"") && bodies.get(1).contains("\"tool_call_id\":\"call-1\""), bodies.get(1));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openRouterStreamsTheAnswerAndJoinsToolCallFragments() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> bodies = new java.util.ArrayList<>();
+        server.createContext("/chat", exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String sse = bodies.size() == 1
+                    ? "data: {\"choices\":[{\"delta\":{\"content\":\"Let me check. \"}}]}\n\n"
+                            + "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"get_grade_sheet\",\"arguments\":\"{\\\"course_\"}}]}}]}\n\n"
+                            + "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"code\\\":\\\"ECI101\\\"}\"}}]}}]}\n\n"
+                            + "data: [DONE]\n\n"
+                    : ": OPENROUTER PROCESSING\n\n"
+                            + "data: {\"choices\":[{\"delta\":{\"content\":\"ECI101 is \"}}]}\n\n"
+                            + "data: {\"choices\":[{\"delta\":{\"content\":\"9.1.\"}}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":4}}\n\n"
+                            + "data: [DONE]\n\n";
+            byte[] bytes = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var output = exchange.getResponseBody()) { output.write(bytes); }
+        });
+        server.start();
+        try {
+            URI chat = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            var gateway = new GeminiGateway("", "or-key", new ObjectMapper(), HttpClient.newHttpClient(), chat, chat);
+            java.util.List<String> pieces = new java.util.ArrayList<>();
+            String[] seen = new String[1];
+            var req = new GeminiGateway.Request("OPENROUTER", "m", null, "sys", java.util.List.of(), "q", null, null, 30)
+                    .withReasoning("low");
+            var reply = gateway.generateWithTools(req, AiAdvisorTools.specs(), (name, args) -> {
+                seen[0] = name + ":" + args.path("course_code").asText();
+                return java.util.Map.of("average", 9.1);
+            }, piece -> pieces.add(piece == null ? "<reset>" : piece));
+            assertEquals("ECI101 is 9.1.", reply.text());
+            assertEquals("get_grade_sheet:ECI101", seen[0]);
+            assertEquals(java.util.List.of("Let me check. ", "<reset>", "ECI101 is ", "9.1."), pieces);
+            assertTrue(bodies.get(0).contains("\"stream\":true") && bodies.get(0).contains("\"reasoning\":{\"effort\":\"low\"}"), bodies.get(0));
+            assertTrue(bodies.get(1).contains("\"tool_call_id\":\"c1\""), bodies.get(1));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static HttpServer quotaServer(String exhaustedModel, String quotaId, String retryDelay,
             java.util.List<String> calls) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

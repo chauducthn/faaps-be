@@ -61,14 +61,23 @@ public class CourseLearningPlanService {
         String id=UUID.randomUUID().toString();
         jdbc.update("INSERT INTO course_learning_plans(id,student_id,course_id,learning_goal,version,previous_plan_id) VALUES (?,?,?,?,?,?)",
                 id,studentId.toString(),courseId.toString(),goal,next,previous.isEmpty()?null:previous.get(0));
-        for(int i=0;i<tasks.size();i++){TaskInput task=tasks.get(i);jdbc.update("""
-                INSERT INTO course_learning_tasks(id,plan_id,title,description,due_date,resource_url,sort_order)
-                VALUES (?,?,?,?,?,?,?)
-                """,UUID.randomUUID().toString(),id,task.title().strip(),task.description(),task.dueDate(),task.resourceUrl(),i);}
+        // A save is a new version: a task the student already ticked keeps its tick (matched by title).
+        java.util.Map<String,java.sql.Timestamp> done=new java.util.HashMap<>();
+        if(!previous.isEmpty()) jdbc.query("""
+                SELECT title,completed_at FROM course_learning_tasks WHERE plan_id=? AND completed=TRUE
+                """,rs->{done.put(rs.getString(1).strip().toLowerCase(java.util.Locale.ROOT),rs.getTimestamp(2));},previous.get(0));
+        for(int i=0;i<tasks.size();i++){TaskInput task=tasks.get(i);
+            String titleKey=task.title().strip().toLowerCase(java.util.Locale.ROOT);
+            boolean completed=done.containsKey(titleKey);
+            jdbc.update("""
+                INSERT INTO course_learning_tasks(id,plan_id,title,description,due_date,resource_url,sort_order,completed,completed_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,UUID.randomUUID().toString(),id,task.title().strip(),task.description(),task.dueDate(),task.resourceUrl(),i,
+                completed,completed?done.get(titleKey):null);}
         return get(studentId,UUID.fromString(id));
     }
     private void validate(UUID courseId,String goal,List<TaskInput> tasks) {
-        if(courseId==null||tasks==null||tasks.isEmpty()||tasks.size()>100||tasks.contains(null)) throw new IllegalArgumentException("Choose a course and 1 to 100 learning tasks");
+        if(courseId==null||tasks==null||tasks.isEmpty()||tasks.size()>100||tasks.stream().anyMatch(java.util.Objects::isNull)) throw new IllegalArgumentException("Choose a course and 1 to 100 learning tasks");
         if(goal!=null&&goal.length()>10_000) throw new IllegalArgumentException("Learning goal is too long");
         for(TaskInput t:tasks){if(t.title()==null||t.title().isBlank()||t.title().length()>255) throw new IllegalArgumentException("Each task needs a title up to 255 characters");
             if(t.description()!=null&&t.description().length()>10_000) throw new IllegalArgumentException("Task description is too long");

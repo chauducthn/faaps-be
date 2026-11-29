@@ -39,6 +39,7 @@ public class GeminiGateway {
     private final String geminiEnvKey;
     private final String openRouterEnvKey;
     private final URI geminiBaseUrl;
+    private final URI openRouterUrl;
 
     @Autowired
     GeminiGateway(@Value("${faaps.ai.gemini-api-key:}") String geminiEnvKey,
@@ -56,11 +57,18 @@ public class GeminiGateway {
     }
 
     private GeminiGateway(String geminiEnvKey, String openRouterEnvKey, ObjectMapper json, HttpClient client, URI geminiBaseUrl) {
+        this(geminiEnvKey, openRouterEnvKey, json, client, geminiBaseUrl, OPENROUTER_URL);
+    }
+
+    /** For tests: both providers pointed at local servers. */
+    GeminiGateway(String geminiEnvKey, String openRouterEnvKey, ObjectMapper json, HttpClient client,
+            URI geminiBaseUrl, URI openRouterUrl) {
         this.geminiEnvKey = geminiEnvKey;
         this.openRouterEnvKey = openRouterEnvKey;
         this.json = json;
         this.client = client;
         this.geminiBaseUrl = geminiBaseUrl;
+        this.openRouterUrl = openRouterUrl;
     }
 
     Reply generate(String model, String systemPrompt, String question) {
@@ -133,6 +141,8 @@ public class GeminiGateway {
             Map<String, Object> genCfg = new LinkedHashMap<>();
             if (req.temperature() != null) genCfg.put("temperature", req.temperature());
             if (req.maxTokens() != null && req.maxTokens() > 0) genCfg.put("maxOutputTokens", req.maxTokens());
+            Map<String, Object> thinking = geminiThinking(model, req.reasoning());
+            if (thinking != null) genCfg.put("thinkingConfig", thinking);
             if (!genCfg.isEmpty()) payload.put("generationConfig", genCfg);
             if (req.webSearch()) {
                 // Grounding with Google Search: the model looks up real pages and returns them as sources.
@@ -177,13 +187,27 @@ public class GeminiGateway {
 
     /**
      * Like {@link #generate(Request)}, but the model may call {@code tools}; each call is run by {@code handler}
-     * and its result sent back until the model answers in text. Only Gemini supports this here; OpenRouter and
-     * web-search requests (Google does not mix both tool kinds) fall back to a plain call.
+     * and its result sent back until the model answers in text. Works on Gemini (function declarations) and
+     * OpenRouter (OpenAI-style tool calls); web-search requests fall back to a plain call, because Google does not
+     * mix search grounding with function tools.
      */
     Reply generateWithTools(Request req, List<ToolSpec> tools, ToolHandler handler) {
+        return generateWithTools(req, tools, handler, null);
+    }
+
+    /**
+     * Like {@link #generateWithTools(Request, List, ToolHandler)}, streaming the answer text to {@code onDelta} as
+     * it arrives (OpenRouter only; other providers answer in one piece). {@code onDelta} receives {@code null} when
+     * text already sent must be discarded (the model wrote something, then called a tool).
+     */
+    Reply generateWithTools(Request req, List<ToolSpec> tools, ToolHandler handler,
+            java.util.function.Consumer<String> onDelta) {
         String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
-        if (tools.isEmpty() || req.webSearch() || "OPENROUTER".equals(provider)) {
+        if (tools.isEmpty() || req.webSearch()) {
             return generate(req);
+        }
+        if ("OPENROUTER".equals(provider)) {
+            return openRouterWithTools(req, tools, handler, onDelta);
         }
         String apiKey = firstNonBlank(req.apiKeyOverride(), geminiEnvKey);
         if (apiKey == null) {
@@ -215,6 +239,8 @@ public class GeminiGateway {
                 Map<String, Object> genCfg = new LinkedHashMap<>();
                 if (req.temperature() != null) genCfg.put("temperature", req.temperature());
                 if (req.maxTokens() != null && req.maxTokens() > 0) genCfg.put("maxOutputTokens", req.maxTokens());
+                Map<String, Object> thinking = geminiThinking(model, req.reasoning());
+                if (thinking != null) genCfg.put("thinkingConfig", thinking);
                 if (!genCfg.isEmpty()) payload.put("generationConfig", genCfg);
                 if (round < MAX_TOOL_ROUNDS) {
                     // The last round has no tools, so the model has to answer in text.
@@ -477,8 +503,9 @@ public class GeminiGateway {
             payload.put("messages", messages);
             if (req.temperature() != null) payload.put("temperature", req.temperature());
             if (req.maxTokens() != null && req.maxTokens() > 0) payload.put("max_tokens", req.maxTokens());
+            if (openRouterReasoning(req.reasoning()) != null) payload.put("reasoning", openRouterReasoning(req.reasoning()));
 
-            HttpRequest http = HttpRequest.newBuilder(OPENROUTER_URL)
+            HttpRequest http = HttpRequest.newBuilder(openRouterUrl)
                     .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
                     .header("Content-Type", "application/json").header("Authorization", "Bearer " + apiKey)
                     .header("HTTP-Referer", "https://faaps.fpt.edu.vn").header("X-Title", "FAAPS Academic Advising")
@@ -504,8 +531,229 @@ public class GeminiGateway {
         }
     }
 
+    /**
+     * OpenRouter (OpenAI chat format) with tools: the model's tool calls are run by {@code handler} and their
+     * results sent back as {@code tool} messages until it answers in text. The last round offers no tools, so the
+     * model has to answer.
+     */
+    private Reply openRouterWithTools(Request req, List<ToolSpec> tools, ToolHandler handler,
+            java.util.function.Consumer<String> onDelta) {
+        String apiKey = firstNonBlank(req.apiKeyOverride(), openRouterEnvKey);
+        if (apiKey == null) {
+            return Reply.unavailable("OpenRouter API key is not configured.");
+        }
+        String model = req.model() != null && !req.model().isBlank() ? req.model().strip() : "google/gemini-2.5-flash";
+        List<Object> messages = new ArrayList<>();
+        if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
+            messages.add(Map.of("role", "system", "content", req.systemPrompt()));
+        }
+        for (Turn t : req.history()) {
+            messages.add(Map.of("role", "assistant".equals(t.role()) ? "assistant" : "user", "content", t.content()));
+        }
+        messages.add(Map.of("role", "user", "content", req.question()));
+        List<Map<String, Object>> functions = new ArrayList<>();
+        for (ToolSpec t : tools) {
+            functions.add(Map.of("type", "function", "function", Map.of("name", t.name(),
+                    "description", t.description(), "parameters", jsonSchema(t.parameters()))));
+        }
+        int promptTokens = 0;
+        int completionTokens = 0;
+        try {
+            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("model", model);
+                payload.put("messages", messages);
+                if (req.temperature() != null) payload.put("temperature", req.temperature());
+                if (req.maxTokens() != null && req.maxTokens() > 0) payload.put("max_tokens", req.maxTokens());
+                if (openRouterReasoning(req.reasoning()) != null) payload.put("reasoning", openRouterReasoning(req.reasoning()));
+                if (round < MAX_TOOL_ROUNDS) {
+                    payload.put("tools", functions);
+                }
+                if (onDelta != null) {
+                    payload.put("stream", true);
+                }
+                HttpRequest http = HttpRequest.newBuilder(openRouterUrl)
+                        .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
+                        .header("Content-Type", "application/json").header("Authorization", "Bearer " + apiKey)
+                        .header("HTTP-Referer", "https://faaps.fpt.edu.vn").header("X-Title", "FAAPS Academic Advising")
+                        .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+                JsonNode message;
+                if (onDelta != null) {
+                    StreamedRound streamed = streamOpenRouterRound(http, model, onDelta);
+                    if (streamed.failure() != null) {
+                        return streamed.failure();
+                    }
+                    promptTokens += streamed.promptTokens();
+                    completionTokens += streamed.completionTokens();
+                    message = streamed.message();
+                    if (streamed.emittedText() && message.path("tool_calls").size() > 0) {
+                        onDelta.accept(null);
+                    }
+                } else {
+                    HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() != 200) {
+                        String error = "OpenRouter HTTP " + response.statusCode() + ": "
+                                + statusHint(response.statusCode(), model).replace("; try " + GEMINI_FALLBACK_MODEL, "")
+                                + describeGeminiError(response.body());
+                        log.warn("OpenRouter tool call failed for model {}: {}", model, error);
+                        return Reply.failed(error, response.statusCode());
+                    }
+                    JsonNode root = json.readTree(response.body());
+                    promptTokens += root.path("usage").path("prompt_tokens").asInt(0);
+                    completionTokens += root.path("usage").path("completion_tokens").asInt(0);
+                    message = root.path("choices").path(0).path("message");
+                }
+                JsonNode calls = message.path("tool_calls");
+                if (!calls.isArray() || calls.isEmpty()) {
+                    String text = message.path("content").asText("");
+                    if (text.isBlank()) {
+                        return Reply.unavailable("Empty response from OpenRouter.");
+                    }
+                    return new Reply(text, false, promptTokens, completionTokens, null);
+                }
+                // Send the model's own turn back as it came (tool calls, reasoning details), then each result.
+                messages.add(json.convertValue(message, Map.class));
+                for (JsonNode call : calls) {
+                    String name = call.path("function").path("name").asText("");
+                    Map<String, Object> result;
+                    try {
+                        String rawArgs = call.path("function").path("arguments").asText("{}");
+                        result = handler.call(name, json.readTree(rawArgs.isBlank() ? "{}" : rawArgs));
+                    } catch (Exception ex) {
+                        result = Map.of("error", "The tool failed: " + ex.getMessage());
+                    }
+                    messages.add(Map.of("role", "tool", "tool_call_id", call.path("id").asText(""),
+                            "content", json.writeValueAsString(result)));
+                }
+            }
+            return Reply.unavailable("The model kept calling tools without answering.");
+        } catch (Exception ex) {
+            log.warn("OpenRouter tool call failed for model {}: {}", model, ex.toString());
+            return Reply.unavailable("OpenRouter error: " + ex.getMessage());
+        }
+    }
+
+    /** One streamed OpenRouter round rebuilt as a whole assistant message (content, tool calls, reasoning). */
+    private record StreamedRound(JsonNode message, int promptTokens, int completionTokens, boolean emittedText,
+            Reply failure) {}
+
+    /**
+     * Reads an OpenRouter server-sent-event stream: text pieces go to {@code onDelta} as they come; tool calls
+     * arrive in fragments (by index) and are joined; reasoning details are kept so they can be sent back with
+     * the model's turn, as Gemini requires.
+     */
+    private StreamedRound streamOpenRouterRound(HttpRequest http, String model,
+            java.util.function.Consumer<String> onDelta) throws Exception {
+        HttpResponse<java.util.stream.Stream<String>> response = client.send(http, HttpResponse.BodyHandlers.ofLines());
+        if (response.statusCode() != 200) {
+            String body;
+            try (var lines = response.body()) {
+                body = String.join("\n", lines.toList());
+            }
+            String error = "OpenRouter HTTP " + response.statusCode() + ": "
+                    + statusHint(response.statusCode(), model).replace("; try " + GEMINI_FALLBACK_MODEL, "")
+                    + describeGeminiError(body);
+            log.warn("OpenRouter streamed call failed for model {}: {}", model, error);
+            return new StreamedRound(null, 0, 0, false, Reply.failed(error, response.statusCode()));
+        }
+        StringBuilder text = new StringBuilder();
+        Map<Integer, com.fasterxml.jackson.databind.node.ObjectNode> calls = new java.util.TreeMap<>();
+        Map<String, com.fasterxml.jackson.databind.node.ObjectNode> reasoning = new LinkedHashMap<>();
+        int prompt = 0;
+        int completion = 0;
+        String streamError = null;
+        try (var lines = response.body()) {
+            for (String line : (Iterable<String>) lines::iterator) {
+                if (!line.startsWith("data:")) continue;
+                String data = line.substring(5).strip();
+                if (data.isEmpty() || "[DONE]".equals(data)) continue;
+                JsonNode chunk = json.readTree(data);
+                if (chunk.has("error")) {
+                    streamError = chunk.path("error").path("message").asText("stream error");
+                    break;
+                }
+                if (chunk.path("usage").isObject()) {
+                    prompt = chunk.path("usage").path("prompt_tokens").asInt(prompt);
+                    completion = chunk.path("usage").path("completion_tokens").asInt(completion);
+                }
+                JsonNode delta = chunk.path("choices").path(0).path("delta");
+                String piece = delta.path("content").isTextual() ? delta.path("content").asText() : "";
+                if (!piece.isEmpty()) {
+                    text.append(piece);
+                    onDelta.accept(piece);
+                }
+                for (JsonNode tc : delta.path("tool_calls")) {
+                    var call = calls.computeIfAbsent(tc.path("index").asInt(calls.size()), i -> {
+                        var n = json.createObjectNode();
+                        n.put("type", "function");
+                        n.putObject("function").put("name", "").put("arguments", "");
+                        return n;
+                    });
+                    if (tc.path("id").isTextual()) call.put("id", tc.path("id").asText());
+                    var fn = (com.fasterxml.jackson.databind.node.ObjectNode) call.path("function");
+                    if (tc.path("function").path("name").isTextual()) {
+                        fn.put("name", fn.path("name").asText() + tc.path("function").path("name").asText());
+                    }
+                    if (tc.path("function").path("arguments").isTextual()) {
+                        fn.put("arguments", fn.path("arguments").asText() + tc.path("function").path("arguments").asText());
+                    }
+                }
+                for (JsonNode rd : delta.path("reasoning_details")) {
+                    String key = rd.path("type").asText("") + "#" + rd.path("index").asText("0");
+                    var merged = reasoning.get(key);
+                    if (merged == null) {
+                        reasoning.put(key, rd.deepCopy());
+                        continue;
+                    }
+                    for (String field : List.of("text", "summary", "data")) {
+                        if (rd.path(field).isTextual()) {
+                            merged.put(field, merged.path(field).asText("") + rd.path(field).asText());
+                        }
+                    }
+                    if (rd.path("signature").isTextual()) merged.put("signature", rd.path("signature").asText());
+                    if (rd.path("id").isTextual()) merged.put("id", rd.path("id").asText());
+                }
+            }
+        }
+        if (streamError != null) {
+            return new StreamedRound(null, prompt, completion, !text.isEmpty(),
+                    Reply.unavailable("OpenRouter error: " + streamError));
+        }
+        var message = json.createObjectNode();
+        message.put("role", "assistant");
+        message.put("content", text.toString());
+        if (!calls.isEmpty()) {
+            var array = message.putArray("tool_calls");
+            calls.values().forEach(array::add);
+        }
+        if (!reasoning.isEmpty()) {
+            var array = message.putArray("reasoning_details");
+            reasoning.values().forEach(array::add);
+        }
+        return new StreamedRound(message, prompt, completion, !text.isEmpty(), null);
+    }
+
+    /** Gemini schemas use upper-case types (OBJECT, STRING); JSON Schema for OpenAI-style tools uses lower case. */
+    @SuppressWarnings("unchecked")
+    static Object jsonSchema(Object schema) {
+        if (schema instanceof Map<?, ?> map) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                String key = String.valueOf(e.getKey());
+                Object v = e.getValue();
+                out.put(key, "type".equals(key) && v instanceof String type ? type.toLowerCase(Locale.ROOT) : jsonSchema(v));
+            }
+            return out;
+        }
+        if (schema instanceof List<?> list) {
+            return list.stream().map(GeminiGateway::jsonSchema).toList();
+        }
+        return schema;
+    }
+
     private static int safeTimeout(Integer seconds) {
-        return seconds == null || seconds < 5 ? 30 : Math.min(seconds, 120);
+        // Up to 4 minutes: the roadmap planner's long JSON answers from thinking models take close to 2.
+        return seconds == null || seconds < 5 ? 30 : Math.min(seconds, 240);
     }
 
     private static String firstNonBlank(String a, String b) {
@@ -514,19 +762,64 @@ public class GeminiGateway {
 
     record Turn(String role, String content) {}
 
+    /**
+     * @param reasoning how much the model may think before answering: none, low, medium or high; null leaves the
+     *     model's default (which for thinking models is a lot: 12k tokens and ~1 minute for one roadmap)
+     */
     record Request(String provider, String model, String apiKeyOverride, String systemPrompt,
             List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds,
-            boolean webSearch) {
+            boolean webSearch, String reasoning) {
+        Request(String provider, String model, String apiKeyOverride, String systemPrompt,
+                List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds,
+                boolean webSearch) {
+            this(provider, model, apiKeyOverride, systemPrompt, history, question, temperature, maxTokens,
+                    timeoutSeconds, webSearch, null);
+        }
+
         Request(String provider, String model, String apiKeyOverride, String systemPrompt,
                 List<Turn> history, String question, Double temperature, Integer maxTokens, Integer timeoutSeconds) {
             this(provider, model, apiKeyOverride, systemPrompt, history, question, temperature, maxTokens,
-                    timeoutSeconds, false);
+                    timeoutSeconds, false, null);
         }
 
         Request withoutWebSearch() {
             return new Request(provider, model, apiKeyOverride, systemPrompt, history, question, temperature,
-                    maxTokens, timeoutSeconds, false);
+                    maxTokens, timeoutSeconds, false, reasoning);
         }
+
+        Request withReasoning(String effort) {
+            return new Request(provider, model, apiKeyOverride, systemPrompt, history, question, temperature,
+                    maxTokens, timeoutSeconds, webSearch, effort);
+        }
+    }
+
+    /** The OpenRouter "reasoning" setting for {@code effort}, or null to leave the model's default. */
+    static Map<String, Object> openRouterReasoning(String effort) {
+        if (effort == null || effort.isBlank()) return null;
+        return Map.of("effort", effort.strip().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Gemini's thinking setting for {@code effort}: a thinking level for Gemini 3 models, a token budget for 2.5
+     * models; null for other models or when no effort is set.
+     */
+    static Map<String, Object> geminiThinking(String model, String effort) {
+        if (effort == null || effort.isBlank() || model == null) return null;
+        String e = effort.strip().toLowerCase(Locale.ROOT);
+        String m = model.toLowerCase(Locale.ROOT);
+        if (m.contains("gemini-3")) {
+            return Map.of("thinkingLevel", "none".equals(e) || "low".equals(e) ? "low" : "high");
+        }
+        if (m.contains("gemini-2.5")) {
+            int budget = switch (e) {
+                case "none" -> m.contains("pro") ? 128 : 0;
+                case "low" -> 1024;
+                case "medium" -> 4096;
+                default -> 16384;
+            };
+            return Map.of("thinkingBudget", budget);
+        }
+        return null;
     }
 
     /** A web page Google Search grounding used for an answer. */

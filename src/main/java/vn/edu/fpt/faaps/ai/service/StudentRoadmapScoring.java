@@ -427,7 +427,7 @@ final class StudentRoadmapScoring {
                 c.expectedScore(), habits.overall());
         return new RoadmapCourseDto(c.courseId(), c.courseCode(), c.courseName(), c.credits(), c.categoryName(),
                 c.isMandatory(), c.priority(), c.status(), c.reason(), c.prerequisites(), c.retake(), tip,
-                c.targetScore(), c.expectedScore());
+                c.targetScore(), c.expectedScore(), c.guide());
     }
 
     /** The student's average per course family (code prefix), per category and overall, from passed courses. */

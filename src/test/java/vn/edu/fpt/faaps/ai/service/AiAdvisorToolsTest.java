@@ -37,7 +37,8 @@ class AiAdvisorToolsTest {
             }
 
             @Override
-            Reply generateWithTools(Request request, List<ToolSpec> tools, ToolHandler handler) {
+            Reply generateWithTools(Request request, List<ToolSpec> tools, ToolHandler handler,
+                    java.util.function.Consumer<String> onDelta) {
                 if (toolArgs != null) {
                     try {
                         lastToolResult = handler.call("propose_roadmap_change", new ObjectMapper().readTree(toolArgs));

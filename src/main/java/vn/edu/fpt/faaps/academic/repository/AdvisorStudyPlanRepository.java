@@ -68,8 +68,9 @@ public class AdvisorStudyPlanRepository {
         long submitted = countByStatus(advisorId, "SUBMITTED");
         long approved = countByStatus(advisorId, "APPROVED");
         long needsRevision = countByStatus(advisorId, "NEEDS_REVISION");
-        long total = submitted + approved + needsRevision;
-        return new Counts(submitted, approved, needsRevision, total);
+        long rejected = countByStatus(advisorId, "REJECTED");
+        long total = submitted + approved + needsRevision + rejected;
+        return new Counts(submitted, approved, needsRevision, rejected, total);
     }
 
     private long countByStatus(UUID advisorId, String status) {
@@ -111,5 +112,5 @@ public class AdvisorStudyPlanRepository {
     }
     private LocalDateTime time(Timestamp value) { return value == null ? null : value.toLocalDateTime(); }
     public record Student(UUID id, String code, String name) {}
-    public record Counts(long submitted, long approved, long needsRevision, long total) {}
+    public record Counts(long submitted, long approved, long needsRevision, long rejected, long total) {}
 }

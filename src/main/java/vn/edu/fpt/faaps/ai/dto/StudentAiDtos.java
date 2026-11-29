@@ -64,7 +64,12 @@ public class StudentAiDtos {
         }
     }
 
-    /** A roadmap change the AI advisor prepared: PENDING until the student applies or dismisses it. */
+    /**
+     * A change the AI advisor prepared: PENDING until the student applies or dismisses it. {@code kind} says what
+     * it changes: ROADMAP (the roadmap they follow), DRAFT (the Draft term in Curriculum Courses), GRADES (their
+     * marks for a course) or TASKS (tasks and goals of a course's learning plan); older proposals have no kind and
+     * are roadmap changes.
+     */
     public record AiPlanProposalDto(
             String id,
             String status,
@@ -72,8 +77,19 @@ public class StudentAiDtos {
             List<String> changes,
             List<String> warnings,
             List<AiProposalTermDto> terms,
-            String projectedGraduationTerm
-    ) {}
+            String projectedGraduationTerm,
+            String kind
+    ) {
+        public AiPlanProposalDto(String id, String status, String summary, List<String> changes,
+                List<String> warnings, List<AiProposalTermDto> terms, String projectedGraduationTerm) {
+            this(id, status, summary, changes, warnings, terms, projectedGraduationTerm, "ROADMAP");
+        }
+
+        public AiPlanProposalDto withStatus(String next) {
+            return new AiPlanProposalDto(id, next, summary, changes, warnings, terms, projectedGraduationTerm,
+                    kind == null ? "ROADMAP" : kind);
+        }
+    }
 
     public record AiProposalTermDto(String semesterCode, int totalCredits, List<String> courses) {}
 
@@ -139,8 +155,17 @@ public class StudentAiDtos {
             /** Score to aim for (10-point scale) so the target GPA is reached; null when it cannot be computed. */
             Double targetScore,
             /** The student's usual score in courses of this kind, from the transcript. */
-            Double expectedScore
+            Double expectedScore,
+            /** A detailed study guide for this course written by the AI planner (AI version only); may be null. */
+            StudyGuideDto guide
     ) {
+        public RoadmapCourseDto(String courseId, String courseCode, String courseName, int credits,
+                String categoryName, boolean isMandatory, String priority, String status, String reason,
+                List<String> prerequisites, boolean retake, String studyTip, Double targetScore, Double expectedScore) {
+            this(courseId, courseCode, courseName, credits, categoryName, isMandatory, priority, status, reason,
+                    prerequisites, retake, studyTip, targetScore, expectedScore, null);
+        }
+
         public RoadmapCourseDto(String courseId, String courseCode, String courseName, int credits,
                 String categoryName, boolean isMandatory, String priority, String status, String reason,
                 List<String> prerequisites) {
@@ -157,9 +182,29 @@ public class StudentAiDtos {
 
         public RoadmapCourseDto withScores(Double target, Double expected) {
             return new RoadmapCourseDto(courseId, courseCode, courseName, credits, categoryName, isMandatory,
-                    priority, status, reason, prerequisites, retake, studyTip, target, expected);
+                    priority, status, reason, prerequisites, retake, studyTip, target, expected, guide);
+        }
+
+        public RoadmapCourseDto withGuide(StudyGuideDto next) {
+            return new RoadmapCourseDto(courseId, courseCode, courseName, credits, categoryName, isMandatory,
+                    priority, status, reason, prerequisites, retake, studyTip, targetScore, expectedScore, next);
         }
     }
+
+    /**
+     * How to study one course, written by the AI planner for this student: the approach, what to master, how to
+     * reach the target score across the course's grade columns, the weekly time it needs and where to learn from.
+     */
+    public record StudyGuideDto(
+            String approach,
+            List<String> focus,
+            String scorePlan,
+            Integer weeklyHours,
+            List<StudyResourceDto> resources
+    ) {}
+
+    /** A reference for a course: a book, a course, a site or a tool, with what to use it for. */
+    public record StudyResourceDto(String title, String kind, String note) {}
 
     public record RoadmapSemesterDto(
             int semesterNumber,

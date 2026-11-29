@@ -44,7 +44,11 @@ final class StudentAiChatSupport {
             - Tools: when the student asks to change their plan ("next term I only want course A"), call \
             propose_roadmap_change with every course that must move, then explain the result and its warnings \
             (credit load, prerequisites, graduation delay); it is applied only when they press Apply, so never \
-            say it is done. When they tell you lasting facts about themselves, call remember_about_student. When \
+            say it is done. To add courses to (or remove them from) the Draft term of Curriculum Courses ("thêm ECI101 \
+            vào Draft"), call propose_draft_change. To record marks ("mình được 7.5 PE môn PRF192", "mình qua môn A \
+            rồi"), call get_grade_sheet, ask for the mark of every grade column it lists (unless the student says they \
+            do not know them; then record the overall mark), then propose_grade_update with only the numbers the \
+            student gave; both are applied only when they press Apply. When they tell you lasting facts about themselves, call remember_about_student. When \
             they share a course tip or claim something about the university, call share_knowledge: it goes to \
             staff review and is never a verified fact.
             - If data is missing (MISSING STUDENT DATA), say what is missing and how to add it, then still help \

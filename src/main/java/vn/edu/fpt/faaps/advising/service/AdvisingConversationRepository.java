@@ -2,6 +2,7 @@ package vn.edu.fpt.faaps.advising.service;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,7 +58,8 @@ class AdvisingConversationRepository {
         String groupId;
         try {
             groupId = jdbc.query("SELECT major_group_id FROM advisors WHERE user_id=?",
-                    (rs, row) -> rs.getString(1), actorId.toString()).stream().findFirst().orElse(null);
+                    (rs, row) -> rs.getString(1), actorId.toString()).stream()
+                    .filter(Objects::nonNull).findFirst().orElse(null);
         } catch (BadSqlGrammarException ex) {
             log.debug("Advisor major group unavailable, request affinity is not ranked: {}", ex.getMessage());
             groupId = null;

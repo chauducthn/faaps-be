@@ -32,10 +32,17 @@ final class StudentAiGenerationHelper {
     GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
             String academicContext, List<GeminiGateway.Turn> history, String userContent, boolean webSearch,
             GeminiGateway.ToolHandler tools) {
+        return generateWithFallback(configs, academicContext, history, userContent, webSearch, tools, null);
+    }
+
+    /** {@code onDelta}: receives the answer text as it is written (null = discard what was sent so far). */
+    GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
+            String academicContext, List<GeminiGateway.Turn> history, String userContent, boolean webSearch,
+            GeminiGateway.ToolHandler tools, java.util.function.Consumer<String> onDelta) {
         if (configs.isEmpty()) {
             GeminiGateway.Reply reply = call(new GeminiGateway.Request(
                     "GEMINI", null, null, DEFAULT_SYSTEM_PROMPT + academicContext, history, userContent, 0.5, 4096, 30,
-                    webSearch), tools);
+                    webSearch).withReasoning(AiReasoning.forChat(userContent)), tools, onDelta);
             return new GenerationOutcome(reply, null);
         }
         GeminiGateway.Reply lastReply = GeminiGateway.Reply.unavailable();
@@ -45,19 +52,24 @@ final class StudentAiGenerationHelper {
             GeminiGateway.Reply reply = call(new GeminiGateway.Request(
                     cfg.provider(), cfg.modelName(), secretStore.findRawKey(cfg.id()),
                     prompt, history, userContent, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds(),
-                    webSearch && !"OPENROUTER".equalsIgnoreCase(cfg.provider())), tools);
+                    webSearch && !"OPENROUTER".equalsIgnoreCase(cfg.provider()))
+                    .withReasoning(AiReasoning.forChat(userContent)), tools, onDelta);
             if (!reply.fallback()) {
                 return new GenerationOutcome(reply, cfg);
+            }
+            if (onDelta != null) {
+                onDelta.accept(null); // the next model starts over
             }
             lastReply = reply;
         }
         return new GenerationOutcome(lastReply, configs.get(0));
     }
 
-    private GeminiGateway.Reply call(GeminiGateway.Request request, GeminiGateway.ToolHandler tools) {
+    private GeminiGateway.Reply call(GeminiGateway.Request request, GeminiGateway.ToolHandler tools,
+            java.util.function.Consumer<String> onDelta) {
         return tools == null || request.webSearch()
                 ? gemini.generate(request)
-                : gemini.generateWithTools(request, AiAdvisorTools.specs(), tools);
+                : gemini.generateWithTools(request, AiAdvisorTools.specs(), tools, onDelta);
     }
 
     String resolveAnswerContent(GeminiGateway.Reply reply, StudentAiChatSupport.AiConfigModel activeConfig) {

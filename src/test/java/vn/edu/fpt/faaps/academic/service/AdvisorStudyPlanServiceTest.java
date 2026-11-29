@@ -75,4 +75,26 @@ class AdvisorStudyPlanServiceTest {
         assertThrows(ResponseStatusException.class,
                 () -> service.decide(advisor, plan, "APPROVED", null));
     }
+
+    @Test
+    void countsIncludeRejectedPlans() {
+        jdbc.update(
+                "INSERT INTO study_plans VALUES (?,?,?,1,15,'REJECTED',TRUE,CURRENT_TIMESTAMP,NULL,NULL,NULL,CURRENT_TIMESTAMP)",
+                UUID.randomUUID().toString(), student.toString(), semesterId());
+        jdbc.update(
+                "INSERT INTO study_plans VALUES (?,?,?,1,15,'APPROVED',TRUE,CURRENT_TIMESTAMP,NULL,NULL,NULL,CURRENT_TIMESTAMP)",
+                UUID.randomUUID().toString(), student.toString(), semesterId());
+
+        var counts = new AdvisorStudyPlanRepository(jdbc).counts(advisor);
+
+        assertEquals(1, counts.submitted());
+        assertEquals(1, counts.approved());
+        assertEquals(0, counts.needsRevision());
+        assertEquals(1, counts.rejected());
+        assertEquals(3, counts.total());
+    }
+
+    private String semesterId() {
+        return jdbc.queryForObject("SELECT id FROM semesters LIMIT 1", String.class);
+    }
 }
