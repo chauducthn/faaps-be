@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,6 +48,12 @@ final class CourseImportService {
 
         try (Workbook workbook = WorkbookFactory.create(inputStream)) {
             List<RawCourseRow> parsedRows = CourseImportSheetParser.parseSheet(workbook.getSheetAt(0));
+            // A prerequisite may be a course already in the catalog or one added by this same file.
+            Set<String> knownCodes = new HashSet<>(existingCodesInDb);
+            for (RawCourseRow raw : parsedRows) {
+                if (notBlank(raw.code())) knownCodes.add(raw.code().strip().toUpperCase());
+            }
+            Function<String, String> resolve = resolverFor(knownCodes);
             for (RawCourseRow raw : parsedRows) {
                 boolean hasEnrich = notBlank(raw.description()) || notBlank(raw.objectives())
                         || notBlank(raw.learningOutcomes()) || notBlank(raw.knowledgeBlock())
@@ -59,10 +66,12 @@ final class CourseImportService {
                 String courseStatus = validator.normalizeStatus(raw.statusStr());
                 String link = notBlank(raw.materialLink()) ? raw.materialLink().strip() : null;
                 String status = errors.isEmpty() ? "VALID" : "ERROR";
+                PrerequisiteTextParser.Parsed prereqs = PrerequisiteTextParser.parse(raw.prerequisites(), resolve);
                 rows.add(new ImportRowItem(raw.rowNumber(), raw.code().strip(), raw.name(), credits,
                         categoryId != null ? categoryId.toString() : null, raw.catStr(), raw.description(),
                         raw.prerequisites(), raw.objectives(), raw.learningOutcomes(), courseStatus, link,
-                        blankToNull(raw.knowledgeBlock()), blankToNull(raw.gradingStructure()), status, errors));
+                        blankToNull(raw.knowledgeBlock()), blankToNull(raw.gradingStructure()), status, errors,
+                        prereqs.isEmpty() ? null : prereqs.summary(), prerequisiteWarnings(prereqs)));
             }
         } catch (Exception e) {
             throw new IllegalArgumentException("Unable to read Excel file: " + e.getMessage());
@@ -138,34 +147,91 @@ final class CourseImportService {
         return pending;
     }
 
+    /**
+     * Links each imported course to its prerequisites, read from the free-text cell.
+     *
+     * <p>When the cell has content it is the source of truth: the course's PREREQUISITE rows are replaced by what
+     * the cell says (so re-importing an FLM export repairs a missing link). A blank cell leaves the course's
+     * prerequisites as they are; "None" clears them. Declared REPLACEMENT rows are never touched. Every group of
+     * the cell gets its own {@code group_no}: groups are all required, codes inside one group are alternatives.
+     */
     private void batchLinkPrerequisites(List<PendingCourse> pending, Map<String, String> codeToId) {
         Map<String, Set<String>> graph = validator.loadPrerequisiteGraph();
+        Function<String, String> resolve = resolverFor(codeToId.keySet());
+        List<Object[]> deleteArgs = new ArrayList<>();
         List<Object[]> insertArgs = new ArrayList<>();
         for (PendingCourse pc : pending) {
-            String prereqs = pc.item().prerequisites();
-            if (!notBlank(prereqs)) continue;
+            String text = pc.item().prerequisites();
+            if (!notBlank(text)) continue;
             String cid = pc.id().toString();
-            for (String part : prereqs.split("[,;]")) {
-                String prereqCode = part.strip().toUpperCase();
-                String prereqId = prereqCode.isBlank() ? null : codeToId.get(prereqCode);
-                if (prereqId == null || prereqId.equals(cid)) continue;
-                Set<String> edges = graph.computeIfAbsent(cid, k -> new HashSet<>());
-                if (edges.contains(prereqId)) continue;
-                if (validator.createsCycleInGraph(graph, cid, prereqId)) {
-                    throw new AdminCourseService.Conflict("Circular course prerequisite detected");
+            deleteArgs.add(new Object[] { cid });
+            graph.remove(cid);
+            PrerequisiteTextParser.Parsed parsed = PrerequisiteTextParser.parse(text, resolve);
+            int groupNo = 0;
+            for (List<String> group : parsed.groups()) {
+                groupNo++;
+                for (String code : group) {
+                    String prereqId = codeToId.get(code);
+                    if (prereqId == null || prereqId.equals(cid)) continue;
+                    Set<String> edges = graph.computeIfAbsent(cid, k -> new HashSet<>());
+                    if (edges.contains(prereqId)) continue;
+                    if (validator.createsCycleInGraph(graph, cid, prereqId)) {
+                        throw new AdminCourseService.Conflict("Circular course prerequisite detected");
+                    }
+                    edges.add(prereqId);
+                    insertArgs.add(new Object[] { UUID.randomUUID().toString(), cid, prereqId, groupNo });
                 }
-                edges.add(prereqId);
-                insertArgs.add(new Object[] { UUID.randomUUID().toString(), cid, prereqId });
             }
+        }
+        String deleteSql = """
+                DELETE FROM course_prerequisites
+                WHERE course_id = ? AND (type IS NULL OR UPPER(type) = 'PREREQUISITE')
+                """;
+        for (int i = 0; i < deleteArgs.size(); i += BATCH_SIZE) {
+            jdbc.batchUpdate(deleteSql, deleteArgs.subList(i, Math.min(i + BATCH_SIZE, deleteArgs.size())));
         }
         String sql = """
                 INSERT INTO course_prerequisites
                     (id, course_id, prerequisite_course_id, group_no, type, minimum_score, created_at)
-                VALUES (?, ?, ?, 1, 'PREREQUISITE', 5.00, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, 'PREREQUISITE', 5.00, CURRENT_TIMESTAMP)
                 """;
         for (int i = 0; i < insertArgs.size(); i += BATCH_SIZE) {
             jdbc.batchUpdate(sql, insertArgs.subList(i, Math.min(i + BATCH_SIZE, insertArgs.size())));
         }
+    }
+
+    /**
+     * Resolves a written code to a known course code (upper case). An exact match wins; otherwise the only
+     * course of the same base code is taken (a delivery variant such as IOT102t for IOT102, or SWE201 for
+     * SWE201c), preferring the plain base code. An unknown or ambiguous code resolves to {@code null}.
+     */
+    static Function<String, String> resolverFor(Set<String> knownUpperCodes) {
+        Map<String, List<String>> byBase = new HashMap<>();
+        for (String code : knownUpperCodes) {
+            String base = CourseMatchRules.baseCode(code);
+            if (base != null) byBase.computeIfAbsent(base, k -> new ArrayList<>()).add(code);
+        }
+        return written -> {
+            String upper = written.toUpperCase();
+            if (knownUpperCodes.contains(upper)) return upper;
+            String base = CourseMatchRules.baseCode(upper);
+            List<String> family = base == null ? null : byBase.get(base);
+            if (family == null || family.isEmpty()) return null;
+            if (family.contains(base)) return base;
+            return family.size() == 1 ? family.get(0) : null;
+        };
+    }
+
+    private static List<String> prerequisiteWarnings(PrerequisiteTextParser.Parsed parsed) {
+        List<String> warnings = new ArrayList<>();
+        if (!parsed.unknownCodes().isEmpty()) {
+            warnings.add("Prerequisite " + String.join(", ", parsed.unknownCodes())
+                    + " matches no course in the catalog or this file and will be skipped.");
+        }
+        if (parsed.noCodeText()) {
+            warnings.add("No course code found in Prerequisites; no prerequisite will be linked.");
+        }
+        return warnings;
     }
 
     private static boolean notBlank(String v) { return v != null && !v.isBlank(); }

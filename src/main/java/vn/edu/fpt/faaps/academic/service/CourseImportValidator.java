@@ -13,7 +13,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import vn.edu.fpt.faaps.academic.service.AdminCourseService.CategoryItem;
 
 final class CourseImportValidator {
-    private static final String CODE_PART = "(?:[\\p{Lu}\\d][\\p{L}]{2}\\d{2}[\\dx][\\p{Ll}]?(?:[_-][\\p{L}0-9.*]+)*\\*?|"
+    /** Up to two lower-case delivery letters after the number (SSL101c, CHG401mc); same as the frontend's pattern. */
+    private static final String CODE_PART = "(?:[\\p{Lu}\\d][\\p{L}]{2}\\d{2}[\\dx][\\p{Ll}]{0,2}(?:[_-][\\p{L}0-9.*]+)*\\*?|"
             + "[\\p{Lu}\\d][\\p{L}]{1,5}\\d{0,2}(?:[_-][\\p{L}0-9.*]+)*(?:\\*\\.?\\d+(?:\\.\\d+)?)?\\*?)";
     private static final String CODE_REGEX = "^" + CODE_PART + "(?:/" + CODE_PART + ")*$";
     private final JdbcTemplate jdbc;

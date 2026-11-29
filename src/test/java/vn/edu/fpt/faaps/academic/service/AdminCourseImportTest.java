@@ -170,4 +170,76 @@ class AdminCourseImportTest {
         assertEquals("DBI202, PRO192", item.prerequisites());
         assertEquals("VALID", item.status());
     }
+
+    @Test
+    void linksFlmStylePrerequisitesAndReplacesThemOnReimport() {
+        courses.create("ECI101", "Introduction to Electronic Components and Circuits", 3, catGeneral, null, null, null, "ACTIVE", List.of());
+        courses.create("IOT102", "Internet of Things", 3, catGeneral, null, null, null, "ACTIVE", List.of());
+        courses.create("MAE101", "Mathematics for Engineering", 3, catGeneral, null, null, null, "ACTIVE", List.of());
+
+        courses.confirmImport(List.of(new AdminCourseService.ImportConfirmItem(
+                "DCD301", "Digital Circuit Design", 3, catGeneral, null,
+                "ECI101 (Introduction to Electronic Components and Circuits) or IOT102; MAE101")));
+        AdminCourseService.CourseDetail detail = courses.detail(courses.list("DCD301", null, null, 0, 10, null).items().get(0).id());
+        // Group 1: ECI101 or IOT102. Group 2: MAE101.
+        assertEquals(3, detail.prerequisites().size());
+        assertEquals(1, groupOf(detail, "ECI101"));
+        assertEquals(1, groupOf(detail, "IOT102"));
+        assertEquals(2, groupOf(detail, "MAE101"));
+
+        // Re-importing the course: the cell is the source of truth and replaces the old prerequisites.
+        courses.confirmImport(List.of(new AdminCourseService.ImportConfirmItem(
+                "DCD301", "Digital Circuit Design", 3, catGeneral, null, "ECI101")));
+        detail = courses.detail(detail.id());
+        assertEquals(List.of("ECI101"), detail.prerequisites().stream().map(p -> p.prerequisiteCode()).toList());
+    }
+
+    @Test
+    void previewShowsHowPrerequisitesWereReadAndWarnsAboutUnknownCodes() throws Exception {
+        courses.create("ECI101", "Introduction to Electronic Components and Circuits", 3, catGeneral, null, null, null, "ACTIVE", List.of());
+        Workbook workbook = new XSSFWorkbook();
+        Sheet sheet = workbook.createSheet("Courses");
+        Row header = sheet.createRow(0);
+        String[] headers = {"Code", "Name", "Credits", "Category", "Prerequisites"};
+        for (int i = 0; i < headers.length; i++) header.createCell(i).setCellValue(headers[i]);
+        Row row = sheet.createRow(1);
+        row.createCell(0).setCellValue("DCD301");
+        row.createCell(1).setCellValue("Digital Circuit Design");
+        row.createCell(2).setCellValue(3);
+        row.createCell(3).setCellValue("General");
+        row.createCell(4).setCellValue("ECI101 or XYZ999");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        workbook.write(out);
+        workbook.close();
+
+        AdminCourseService.ImportRowItem item = courses.previewXlsx(new ByteArrayInputStream(out.toByteArray())).items().get(0);
+        assertEquals("ECI101", item.prerequisitesParsed());
+        assertEquals(1, item.warnings().size());
+        assertTrue(item.warnings().get(0).contains("XYZ999"));
+    }
+
+    @Test
+    void acceptsCodesWithATwoLetterDeliverySuffix() throws Exception {
+        Workbook workbook = new XSSFWorkbook();
+        Sheet sheet = workbook.createSheet("Courses");
+        Row header = sheet.createRow(0);
+        String[] headers = {"Code", "Name", "Credits", "Category"};
+        for (int i = 0; i < headers.length; i++) header.createCell(i).setCellValue(headers[i]);
+        Row row = sheet.createRow(1);
+        row.createCell(0).setCellValue("CHG401mc");
+        row.createCell(1).setCellValue("Chinese for Business");
+        row.createCell(2).setCellValue(3);
+        row.createCell(3).setCellValue("GEN");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        workbook.write(out);
+        workbook.close();
+
+        AdminCourseService.ImportRowItem item = courses.previewXlsx(new ByteArrayInputStream(out.toByteArray())).items().get(0);
+        assertEquals("VALID", item.status(), String.valueOf(item.errors()));
+    }
+
+    private static int groupOf(AdminCourseService.CourseDetail detail, String code) {
+        return detail.prerequisites().stream().filter(p -> p.prerequisiteCode().equals(code)).findFirst().orElseThrow().groupNo();
+    }
 }
+

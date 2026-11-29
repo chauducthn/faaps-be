@@ -95,7 +95,59 @@ public final class CourseMatchRules {
         CodeParts pa = parse(a.code());
         CodeParts pb = parse(b.code());
         if (pa == null || pb == null || !pa.base().equals(pb.base())) return false;
-        return a.credits() == b.credits() && namesCompatible(a.name(), b.name());
+        return a.credits() == b.credits() && namesSimilar(a.name(), b.name());
+    }
+
+    /**
+     * Names of two variants of one course: compatible names, or the same name written slightly differently in
+     * FLM ("Internet of Things" / "Internet of Thing"): equal once plurals are folded, or at most two letters
+     * apart with the same numbers. Only used where the base code and credits already match.
+     */
+    static boolean namesSimilar(String rawA, String rawB) {
+        if (namesCompatible(rawA, rawB)) return true;
+        String a = singular(normalizeName(rawA));
+        String b = singular(normalizeName(rawB));
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.equals(b)) return true;
+        // A typo, not another level: the numbers must be the same and the names long enough to judge.
+        if (!digitsOf(a).equals(digitsOf(b)) || Math.min(a.length(), b.length()) < 8) return false;
+        return editDistanceAtMost(a, b, 2);
+    }
+
+    /** "internet of things" -> "internet of thing": folds the plural s of every longer word. */
+    private static String singular(String normalized) {
+        StringBuilder out = new StringBuilder();
+        for (String word : normalized.split(" ")) {
+            if (out.length() > 0) out.append(' ');
+            out.append(word.length() > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.substring(0, word.length() - 1) : word);
+        }
+        return out.toString();
+    }
+
+    private static String digitsOf(String s) {
+        return s.replaceAll("\\D+", " ").strip();
+    }
+
+    /** Levenshtein distance <= max, with an early exit. */
+    private static boolean editDistanceAtMost(String a, String b, int max) {
+        if (Math.abs(a.length() - b.length()) > max) return false;
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            int rowMin = cur[0];
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+                rowMin = Math.min(rowMin, cur[j]);
+            }
+            if (rowMin > max) return false;
+            int[] t = prev;
+            prev = cur;
+            cur = t;
+        }
+        return prev[b.length()] <= max;
     }
 
     /**

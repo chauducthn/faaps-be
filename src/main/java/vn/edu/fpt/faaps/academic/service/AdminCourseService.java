@@ -158,7 +158,20 @@ public class AdminCourseService {
     public record ImportRowItem(int rowNumber, String code, String name, int credits, String categoryId,
             String categoryName, String description, String prerequisites, String objectives, String learningOutcomes,
             String courseStatus, String materialLink, String knowledgeBlock, String gradingStructure,
-            String status, List<String> errors) {
+            String status, List<String> errors,
+            /** How the Prerequisites cell was understood, e.g. "PRO192 or PRF192; MAE101". */
+            String prerequisitesParsed,
+            /** Problems that do not block the row, e.g. a prerequisite code that matches no course. */
+            List<String> warnings) {
+        public ImportRowItem(int rowNumber, String code, String name, int credits, String categoryId,
+                String categoryName, String description, String prerequisites, String objectives,
+                String learningOutcomes, String courseStatus, String materialLink, String knowledgeBlock,
+                String gradingStructure, String status, List<String> errors) {
+            this(rowNumber, code, name, credits, categoryId, categoryName, description, prerequisites, objectives,
+                    learningOutcomes, courseStatus, materialLink, knowledgeBlock, gradingStructure, status, errors,
+                    null, List.of());
+        }
+
         public ImportRowItem(int rowNumber, String code, String name, int credits, String categoryId,
                 String categoryName, String description, String prerequisites, String status, List<String> errors) {
             this(rowNumber, code, name, credits, categoryId, categoryName, description, prerequisites,
