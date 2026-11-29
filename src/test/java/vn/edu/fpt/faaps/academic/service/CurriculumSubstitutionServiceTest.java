@@ -141,6 +141,20 @@ class CurriculumSubstitutionServiceTest {
     }
 
     @Test
+    void aVariantSpelledSlightlyDifferentlyInFlmStillCounts() {
+        // FLM: IOT102 "Internet of Things" in the curriculum, IoT102t "Internet of Thing" on the transcript.
+        UUID iot = course("IOT102", "Internet of Things", 3);
+        UUID iotT = course("IoT102t", "Internet of Thing", 3);
+        require(iot);
+        pass(iotT);
+
+        var match = service.satisfiedCurriculumCourses(studentId, curriculumId.toString()).stream()
+                .filter(c -> c.curriculumCode().equals("IOT102")).findFirst().orElseThrow();
+        assertEquals("IoT102t", match.fulfilledByCode());
+        assertEquals(CurriculumSubstitutionService.MatchKind.EQUIVALENT, match.matchKind());
+    }
+
+    @Test
     void theStudentEquivalentsIncludeTheInferredReplacement() {
         var equivalents = service.curriculumEquivalents(studentId, curriculumId.toString());
 

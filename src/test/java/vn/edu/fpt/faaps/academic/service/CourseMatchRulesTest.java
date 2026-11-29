@@ -31,6 +31,14 @@ class CourseMatchRulesTest {
                 c("IMP302m", "Image & Video processing", 3), c("IMP302", "Image and Video processing", 3)));
         assertFalse(CourseMatchRules.isSameCourseVariant(
                 c("ISM301", "ERP Systems", 3), c("ISM301c", "International Strategic Management", 3)));
+        // FLM spells the same course slightly differently on its variants.
+        assertTrue(CourseMatchRules.isSameCourseVariant(
+                c("IOT102", "Internet of Things", 3), c("IoT102t", "Internet of Thing", 3)));
+        assertTrue(CourseMatchRules.isSameCourseVariant(
+                c("CHG401", "Chinese Grammar", 3), c("CHG401mc", "Chinese Grammar", 3)));
+        // A different level is not a typo.
+        assertFalse(CourseMatchRules.isSameCourseVariant(
+                c("KOR301", "Korean Language Level 1", 3), c("KOR301m", "Korean Language Level 2", 3)));
         assertFalse(CourseMatchRules.isSameCourseVariant(
                 c("IAP491", "IA Graduation Project", 10), c("IAP491t", "IA Graduation Project", 3)));
     }
