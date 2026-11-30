@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.fpt.faaps.advising.service.AdvisorAtRiskService;
+import vn.edu.fpt.faaps.advising.service.AdvisingAnalyticsQuery;
 import vn.edu.fpt.faaps.auth.model.AuthSession;
 
 @RestController
@@ -26,6 +27,26 @@ public class AdvisorReportController {
     private final AdvisorAtRiskService atRiskService;
 
     private final AdvisingSemesterReportService semesterReports;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AdvisingAnalyticsQuery analytics;
+
+    @GetMapping("/advising-activity")
+    public Map<String, Object> advisingActivity(@AuthenticationPrincipal AuthSession advisor,
+            @RequestParam(required = false) String semesterId) {
+        return analytics.activity(advisor.id().toString(), semesterId);
+    }
+
+    @GetMapping("/student-outcomes")
+    public List<Map<String, Object>> studentOutcomes(@AuthenticationPrincipal AuthSession advisor,
+            @RequestParam(required = false) String semesterId) {
+        return analytics.outcomes(advisor.id().toString(), semesterId);
+    }
+
+    @GetMapping("/student-outcomes/{studentId}")
+    public Map<String, Object> studentOutcomeTimeline(@AuthenticationPrincipal AuthSession advisor,
+            @org.springframework.web.bind.annotation.PathVariable String studentId) {
+        return analytics.timeline(advisor.id().toString(), studentId);
+    }
 
     public AdvisorReportController(JdbcTemplate jdbc, AdvisorAtRiskService atRiskService) {
         this(jdbc, atRiskService, new AdvisingSemesterReportService(jdbc, atRiskService));

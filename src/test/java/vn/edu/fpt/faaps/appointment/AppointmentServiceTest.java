@@ -41,7 +41,7 @@ class AppointmentServiceTest {
         jdbc.execute("CREATE TABLE students (user_id VARCHAR(36) PRIMARY KEY, student_code VARCHAR(50))");
         jdbc.execute("CREATE TABLE advisors (user_id VARCHAR(36) PRIMARY KEY)");
         jdbc.execute("CREATE TABLE student_advisor_assignments (student_id VARCHAR(36), advisor_id VARCHAR(36), status VARCHAR(20), end_date DATE)");
-        jdbc.execute("CREATE TABLE notifications (id VARCHAR(36) PRIMARY KEY, recipient_user_id VARCHAR(36), notification_type VARCHAR(50), title VARCHAR(255), message TEXT, is_read BOOLEAN)");
+        jdbc.execute("CREATE TABLE notifications (id VARCHAR(36) PRIMARY KEY, recipient_user_id VARCHAR(36), notification_type VARCHAR(50), title VARCHAR(255), message TEXT, action_url VARCHAR(500), is_read BOOLEAN)");
         jdbc.execute("""
                 CREATE TABLE advisor_availability (
                     id VARCHAR(36) PRIMARY KEY,
@@ -58,6 +58,17 @@ class AppointmentServiceTest {
                     student_id VARCHAR(36),
                     advisor_id VARCHAR(36),
                     session_type VARCHAR(20),
+                    consultation_mode VARCHAR(10),
+                    preferred_location VARCHAR(255),
+                    location VARCHAR(255),
+                    meeting_link VARCHAR(500),
+                    meeting_link_source VARCHAR(10),
+                    google_event_id VARCHAR(255),
+                    advising_request_id VARCHAR(36),
+                    consultation_summary TEXT,
+                    confirmed_at TIMESTAMP,
+                    reminder_sent_at TIMESTAMP,
+                    report_submitted_at TIMESTAMP,
                     scheduled_at TIMESTAMP,
                     ended_at TIMESTAMP,
                     duration_minutes INT,
@@ -108,7 +119,7 @@ class AppointmentServiceTest {
         assertEquals(4, slots.size()); // 09:00, 09:30, 10:00, 10:30
 
         String chosenSlot = slots.get(0).startTime();
-        BookAppointmentDto bookInput = new BookAppointmentDto(advisorId, chosenSlot, "Academic guidance discussion");
+        BookAppointmentDto bookInput = new BookAppointmentDto(advisorId, chosenSlot, "Academic guidance discussion", null, "CHAT", null);
         BookedAppointmentDto booked = appointmentService.bookAppointment(studentId, bookInput);
 
         assertNotNull(booked.id());
@@ -125,8 +136,11 @@ class AppointmentServiceTest {
         BookedAppointmentDto accepted = appointmentService.updateAppointmentStatus(UUID.fromString(booked.id()), advisorId, acceptInput);
         assertEquals("ACCEPTED", accepted.status());
 
+        // Move the appointment end into the past before the advisor completes it.
+        jdbc.update("UPDATE advising_sessions SET ended_at=? WHERE id=?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(1)), booked.id());
         // Advisor marks appointment as COMPLETED with consultationSummary
-        UpdateAppointmentStatusDto completeInput = new UpdateAppointmentStatusDto("COMPLETED", null, "Reviewed semester plan and approved courses.");
+        UpdateAppointmentStatusDto completeInput = new UpdateAppointmentStatusDto("COMPLETED", null, "Reviewed semester plan and approved courses.", null, null);
         BookedAppointmentDto completed = appointmentService.updateAppointmentStatus(UUID.fromString(booked.id()), advisorId, completeInput);
         assertEquals("COMPLETED", completed.status());
         assertEquals("Reviewed semester plan and approved courses.", completed.consultationSummary());
@@ -134,9 +148,11 @@ class AppointmentServiceTest {
         // Advisor can also mark an appointment as NO_SHOW
         String secondSlot = slots.get(1).startTime();
         BookedAppointmentDto booked2 = appointmentService.bookAppointment(studentId,
-                new BookAppointmentDto(advisorId, secondSlot, "Follow-up meeting"));
+                new BookAppointmentDto(advisorId, secondSlot, "Follow-up meeting", null, "CHAT", null));
         appointmentService.updateAppointmentStatus(UUID.fromString(booked2.id()), advisorId,
                 new UpdateAppointmentStatusDto("ACCEPTED", null));
+        jdbc.update("UPDATE advising_sessions SET ended_at=? WHERE id=?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(1)), booked2.id());
         BookedAppointmentDto noShow = appointmentService.updateAppointmentStatus(UUID.fromString(booked2.id()), advisorId,
                 new UpdateAppointmentStatusDto("NO_SHOW", "Student did not attend"));
         assertEquals("NO_SHOW", noShow.status());

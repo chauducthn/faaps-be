@@ -145,6 +145,7 @@ public class EmailService {
         sendHtmlEmail(toEmail, mailSubject, html);
     }
 
+    @Async
     public void sendHtmlEmail(String toEmail, String subject, String htmlBody) {
         if (toEmail == null || toEmail.isBlank()) {
             return;

@@ -44,8 +44,13 @@ class AppointmentStatusHelper {
         String reason = body.reason() != null && !body.reason().isBlank()
                 ? body.reason().strip() : null;
         if ("ACCEPTED".equals(status)) {
-            String mode = jdbc.queryForObject("SELECT COALESCE(consultation_mode, 'MEET') FROM advising_sessions WHERE id = ?",
-                    String.class, appointmentId.toString());
+            List<String> modes = jdbc.query("""
+                    SELECT COALESCE(consultation_mode, 'MEET') FROM advising_sessions
+                    WHERE id=? AND advisor_id=? AND status='PENDING' AND scheduled_at>NOW()
+                    """, (rs, row) -> rs.getString(1), appointmentId.toString(), advisorId.toString());
+            if (modes.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Appointment is no longer pending or cannot be confirmed");
+            String mode = modes.get(0);
             if ("MEET".equalsIgnoreCase(mode) && (body.meetingLink() == null || body.meetingLink().isBlank())) {
                 var provisioned = meetProvisioner == null ? null : meetProvisioner.provision(appointmentId, advisorId);
                 if (provisioned == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "MEET_LINK_REQUIRED");
@@ -56,7 +61,7 @@ class AppointmentStatusHelper {
             if ("MEET".equalsIgnoreCase(mode) && meetingLinkSource == null && body.meetingLink() != null) {
                 meetingLinkSource = "MANUAL";
             }
-            if ("OFFLINE".equalsIgnoreCase(mode) && body.location() == null) {
+            if ("OFFLINE".equalsIgnoreCase(mode) && (body.location() == null || body.location().isBlank())) {
                 String preferred = jdbc.queryForObject("SELECT preferred_location FROM advising_sessions WHERE id = ?",
                         String.class, appointmentId.toString());
                 body = new UpdateAppointmentStatusDto(body.status(), body.reason(), body.consultationSummary(),
@@ -83,11 +88,18 @@ class AppointmentStatusHelper {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Appointment cannot transition to " + status + " or unauthorized");
         }
+        if ("CANCELLED".equals(status) && meetProvisioner != null) {
+            meetProvisioner.delete(appointmentId, advisorId);
+        }
 
         BookedAppointmentDto appointment = reads.appointment(appointmentId);
         String notifTitle = "Appointment " + status;
         String notifMsg = "Your appointment has been marked as "
-                + status.toLowerCase(Locale.ROOT).replace('_', ' ');
+                + status.toLowerCase(Locale.ROOT).replace('_', ' ')
+                + ". Scheduled for " + appointment.startTime()
+                + (appointment.consultationMode() == null ? "" : " (" + appointment.consultationMode() + ")")
+                + (appointment.meetingLink() == null ? "" : ". Join: " + appointment.meetingLink())
+                + (appointment.location() == null ? "" : ". Location: " + appointment.location());
         booking.notifyAppointmentUser(appointment.studentId(), notifTitle, notifMsg, appointmentId);
         return appointment;
     }
@@ -97,16 +109,18 @@ class AppointmentStatusHelper {
         if (!current.studentId().equals(actorId.toString()) && !current.advisorId().equals(actorId.toString())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unauthorized to cancel this appointment");
         }
-        if ("CANCELLED".equals(current.status()) || "COMPLETED".equals(current.status())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment is already closed");
+        if (!List.of("PENDING", "ACCEPTED").contains(current.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment cannot be cancelled in this state");
         }
 
         String reason = input != null && input.reason() != null ? input.reason().strip() : "Cancelled by user";
-        jdbc.update("""
+        int cancelled = jdbc.update("""
                 UPDATE advising_sessions
                 SET status = 'CANCELLED', summary = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
+                WHERE id = ? AND status IN ('PENDING', 'ACCEPTED') AND scheduled_at>NOW()
                 """, reason, appointmentId.toString());
+        if (cancelled == 0) throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Appointment can no longer be cancelled");
         if (meetProvisioner != null) meetProvisioner.delete(appointmentId, current.advisorId() == null
                 ? UUID.fromString(current.studentId()) : UUID.fromString(current.advisorId()));
 
@@ -129,32 +143,34 @@ class AppointmentStatusHelper {
                     SET status = ?, summary = ?, confirmed_at = CURRENT_TIMESTAMP,
                         meeting_link = ?, meeting_link_source = COALESCE(?, meeting_link_source),
                         location = COALESCE(?, location), updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ? AND advisor_id = ? AND status = 'PENDING'
+                    WHERE id = ? AND advisor_id = ? AND status = 'PENDING' AND scheduled_at>NOW()
                     """, status, reason != null ? reason : noteOrSummary, meetingLink,
                         meetingLinkSource, location, idStr, advisorStr);
             }
             return jdbc.update("""
                     UPDATE advising_sessions
                     SET status = ?, summary = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE id = ? AND advisor_id = ? AND status = 'PENDING'
+                    WHERE id = ? AND advisor_id = ? AND status = 'PENDING' AND scheduled_at>NOW()
                     """, status, reason != null ? reason : noteOrSummary, idStr, advisorStr);
         }
         if ("COMPLETED".equals(status)) {
-            return markCompleted(idStr, advisorStr, reason, noteOrSummary);
+            int updated = markCompleted(idStr, advisorStr, reason, noteOrSummary);
+            if (updated == 1) saveLegacyReport(idStr, advisorStr, noteOrSummary);
+            return updated;
         }
         if ("NO_SHOW".equals(status)) {
             return jdbc.update("""
                     UPDATE advising_sessions
                     SET status = 'NO_SHOW', summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND advisor_id = ?
-                      AND status IN ('ACCEPTED', 'AWAITING_REPORT', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'NO_SHOW')
+                      AND status IN ('ACCEPTED', 'AWAITING_REPORT') AND ended_at<=NOW()
                     """, noteOrSummary, idStr, advisorStr);
         }
         return jdbc.update("""
                 UPDATE advising_sessions
                 SET status = 'CANCELLED', summary = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ? AND advisor_id = ?
-                  AND status NOT IN ('CANCELLED', 'COMPLETED')
+                  AND status IN ('PENDING', 'ACCEPTED') AND scheduled_at>NOW()
                 """, noteOrSummary, idStr, advisorStr);
     }
 
@@ -167,16 +183,35 @@ class AppointmentStatusHelper {
                         summary = COALESCE(?, summary),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND advisor_id = ?
-                      AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
+                      AND status IN ('ACCEPTED', 'AWAITING_REPORT', 'COMPLETED') AND ended_at<=NOW()
                     """, noteOrSummary, reason, idStr, advisorStr);
-        } catch (Exception ex) {
+        } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
             log.debug("Falling back to legacy advising_sessions completion update: {}", ex.getMessage());
             return jdbc.update("""
                     UPDATE advising_sessions
                     SET status = 'COMPLETED', summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
                     WHERE id = ? AND advisor_id = ?
-                      AND status IN ('ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'PENDING', 'COMPLETED')
+                      AND status IN ('ACCEPTED', 'AWAITING_REPORT', 'COMPLETED') AND ended_at<=NOW()
                     """, noteOrSummary, idStr, advisorStr);
+        }
+    }
+
+    private void saveLegacyReport(String sessionId, String advisorId, String summary) {
+        try {
+            jdbc.update("""
+                    INSERT INTO appointment_reports(id,session_id,summary,created_by)
+                    VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE summary=VALUES(summary),updated_at=CURRENT_TIMESTAMP
+                    """, UUID.randomUUID().toString(), sessionId, summary, advisorId);
+            String reportId = jdbc.queryForObject("SELECT id FROM appointment_reports WHERE session_id=?",
+                    String.class, sessionId);
+            jdbc.update("""
+                    INSERT INTO appointment_report_revisions(id,report_id,summary,action_items_json,edited_by)
+                    VALUES(?,?,?,'[]',?)
+                    """, UUID.randomUUID().toString(), reportId, summary, advisorId);
+            jdbc.update("UPDATE advising_sessions SET report_submitted_at=COALESCE(report_submitted_at,CURRENT_TIMESTAMP) WHERE id=?",
+                    sessionId);
+        } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
+            log.debug("Legacy appointment database has no report tables: {}", ex.getMessage());
         }
     }
 }

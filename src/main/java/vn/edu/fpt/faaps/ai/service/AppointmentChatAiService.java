@@ -1,0 +1,81 @@
+package vn.edu.fpt.faaps.ai.service;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Async;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
+import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
+
+@Service
+public class AppointmentChatAiService {
+    private static final Logger log = LoggerFactory.getLogger(AppointmentChatAiService.class);
+    private final JdbcTemplate jdbc;
+    private final GeminiGateway gemini;
+    private final AdminNotificationPublisher sockets;
+
+    public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini, AdminNotificationPublisher sockets) {
+        this.jdbc = jdbc;
+        this.gemini = gemini;
+        this.sockets = sockets;
+    }
+
+    public record Requested(UUID sessionId, UUID studentId, UUID invokedByUserId, String question) {}
+
+    @Async
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void answer(Requested request) {
+        String sessionId = request.sessionId().toString();
+        List<String[]> participants = jdbc.query("SELECT student_id,advisor_id,status,consultation_mode FROM advising_sessions WHERE id=?",
+                (rs, row) -> new String[] {rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)}, sessionId);
+        if (participants.isEmpty() || !"CHAT".equals(participants.get(0)[3])
+                || !List.of("ACCEPTED", "AWAITING_REPORT").contains(participants.get(0)[2])) return;
+        String[] users = participants.get(0);
+        publish(users, Map.of("type", "ai_typing", "appointmentId", sessionId));
+        String answer = "AI hiện không khả dụng. Vui lòng thử lại sau.";
+        try {
+            String context = new AiAcademicContextBuilder(jdbc).buildStudentContext(request.studentId(), null, request.question());
+            List<GeminiGateway.Turn> history = jdbc.query("""
+                    SELECT sender_role,content FROM (
+                      SELECT sender_role,content,created_at,id FROM appointment_messages
+                      WHERE session_id=? ORDER BY created_at DESC,id DESC LIMIT 20
+                    ) recent ORDER BY created_at,id
+                    """, (rs, row) -> new GeminiGateway.Turn(
+                    "AI".equals(rs.getString(1)) ? "assistant" : "user", rs.getString(2)), sessionId);
+            GeminiGateway.Reply reply = gemini.generate(new GeminiGateway.Request(
+                    "GEMINI", "gemini-3-flash-preview", null,
+                    "You are an academic advising assistant in a shared chat. Answer the @AI request for both "
+                    + "student and advisor. Use the student's real academic context. Be concise, state uncertainty, "
+                    + "and do not claim to make changes to records." + context,
+                    history, request.question(), 0.3, 1024, 45));
+            if (!reply.fallback() && reply.text() != null && !reply.text().isBlank()) answer = reply.text();
+        } catch (Exception ex) {
+            log.warn("Appointment AI reply failed for {}: {}", sessionId, ex.getMessage());
+        }
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO appointment_messages(id,session_id,sender_user_id,sender_role,invoked_by_user_id,content)
+                VALUES(?,?,NULL,'AI',?,?)
+                """, id, sessionId, request.invokedByUserId().toString(), answer);
+        Map<String, Object> message = new java.util.LinkedHashMap<>();
+        message.put("id", id);
+        message.put("appointmentId", sessionId);
+        message.put("senderUserId", null);
+        message.put("senderRole", "AI");
+        message.put("senderName", "AI");
+        message.put("invokedByUserId", request.invokedByUserId().toString());
+        message.put("content", answer);
+        message.put("createdAt", java.time.LocalDateTime.now().toString());
+        publish(users, Map.of("type", "message", "appointmentId", sessionId, "message", message));
+    }
+
+    private void publish(String[] users, Object event) {
+        sockets.notifyAppointment(users[0], event);
+        sockets.notifyAppointment(users[1], event);
+    }
+}
