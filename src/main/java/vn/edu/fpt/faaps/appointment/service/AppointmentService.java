@@ -34,6 +34,7 @@ public class AppointmentService {
     private final AppointmentAvailabilityHelper availability;
     private final AppointmentBookingHelper booking;
     private final AppointmentStatusHelper statusHelper;
+    private final GoogleMeetProvisioner meetProvisioner;
 
     public AppointmentService(JdbcTemplate jdbc) {
         this(jdbc, null, null, null, "http://localhost:5173");
@@ -44,6 +45,7 @@ public class AppointmentService {
             GoogleMeetProvisioner meetProvisioner,
             @Value("${faaps.frontend-url:http://localhost:5173}") String frontendUrl) {
         this.jdbc = jdbc;
+        this.meetProvisioner = meetProvisioner;
         this.reads = new AppointmentReadRepository(jdbc);
         this.availability = new AppointmentAvailabilityHelper(jdbc, this.reads);
         this.booking = new AppointmentBookingHelper(jdbc, this.reads);
@@ -140,7 +142,13 @@ public class AppointmentService {
     @Transactional
     public BookedAppointmentDto rescheduleAppointment(UUID appointmentId, UUID actorId,
             RescheduleAppointmentDto input) {
-        return booking.rescheduleAppointment(appointmentId, actorId, input);
+        BookedAppointmentDto updated = booking.rescheduleAppointment(appointmentId, actorId, input);
+        if (meetProvisioner != null) meetProvisioner.delete(appointmentId, UUID.fromString(updated.advisorId()));
+        jdbc.update("""
+                UPDATE advising_sessions SET meeting_link=NULL,meeting_link_source=NULL,google_event_id=NULL,
+                    confirmed_at=NULL,reminder_sent_at=NULL WHERE id=?
+                """, appointmentId.toString());
+        return reads.appointment(appointmentId);
     }
 
     public BookedAppointmentDto getBookedAppointment(UUID appointmentId) {

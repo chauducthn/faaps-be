@@ -6,18 +6,29 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
+import vn.edu.fpt.faaps.ai.service.AppointmentChatAiService;
 
 @Service
 public class AppointmentChatService {
     private final JdbcTemplate jdbc;
     private final AdminNotificationPublisher sockets;
+    private final ApplicationEventPublisher events;
 
-    public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets) {
+    @Autowired
+    public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets,
+            ApplicationEventPublisher events) {
         this.jdbc = jdbc;
         this.sockets = sockets;
+        this.events = events;
+    }
+
+    public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets) {
+        this(jdbc, sockets, event -> {});
     }
 
     public List<Message> messages(UUID sessionId, UUID actor, String role) {
@@ -44,6 +55,17 @@ public class AppointmentChatService {
         if (content == null || content.isBlank() || content.length() > 4000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Message must be between 1 and 4000 characters");
         }
+        boolean invokesAi = java.util.regex.Pattern.compile("(?i)(?<!\\w)@AI\\b").matcher(content).find();
+        if (invokesAi) {
+            Integer used = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM appointment_messages WHERE session_id=? AND sender_role IN ('STUDENT','ADVISOR')
+                      AND LOWER(content) LIKE '%@ai%' AND created_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
+                    """, Integer.class, sessionId.toString());
+            if (used != null && used >= 10) {
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                        "AI limit for this appointment has been reached; try again in one hour");
+            }
+        }
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO appointment_messages(id,session_id,sender_user_id,sender_role,content)
@@ -60,6 +82,8 @@ public class AppointmentChatService {
         String counterpart = actor.toString().equals(session.studentId()) ? session.advisorId() : session.studentId();
         sockets.notifyAppointment(actor.toString(), event);
         sockets.notifyAppointment(counterpart, event);
+        if (invokesAi) events.publishEvent(new AppointmentChatAiService.Requested(
+                sessionId, UUID.fromString(session.studentId()), actor, content.strip()));
         return message;
     }
 

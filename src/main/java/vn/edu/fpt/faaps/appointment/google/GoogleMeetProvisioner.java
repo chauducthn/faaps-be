@@ -28,8 +28,8 @@ public class GoogleMeetProvisioner {
                     SELECT s.scheduled_at,s.ended_at,s.agenda,us.email AS student_email,ua.email AS advisor_email
                     FROM advising_sessions s JOIN users us ON us.id=s.student_id JOIN users ua ON ua.id=s.advisor_id
                     WHERE s.id=? AND s.advisor_id=?
-                    """, (rs, row) -> new Session(rs.getTimestamp("scheduled_at").toInstant(),
-                    rs.getTimestamp("ended_at").toInstant(), rs.getString("agenda"), rs.getString("student_email"),
+                    """, (rs, row) -> new Session(rs.getTimestamp("scheduled_at").toLocalDateTime(),
+                    rs.getTimestamp("ended_at").toLocalDateTime(), rs.getString("agenda"), rs.getString("student_email"),
                     rs.getString("advisor_email")), sessionId.toString(), advisorId.toString());
             Map<String, Object> body = Map.of(
                     "summary", "FAAPS advising appointment",
@@ -92,6 +92,6 @@ public class GoogleMeetProvisioner {
 
     private String enc(String value) { return java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8); }
     private record Credential(String refreshToken) {}
-    private record Session(java.time.Instant start, java.time.Instant end, String agenda, String studentEmail, String advisorEmail) {}
+    private record Session(java.time.LocalDateTime start, java.time.LocalDateTime end, String agenda, String studentEmail, String advisorEmail) {}
     public record ProvisionedMeeting(String meetingLink, String eventId) {}
 }

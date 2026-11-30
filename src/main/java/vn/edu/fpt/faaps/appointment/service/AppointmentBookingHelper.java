@@ -90,7 +90,7 @@ class AppointmentBookingHelper {
         if (!current.studentId().equals(actorId.toString()) && !current.advisorId().equals(actorId.toString())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unauthorized to reschedule this appointment");
         }
-        if ("CANCELLED".equals(current.status()) || "COMPLETED".equals(current.status())) {
+        if (!"PENDING".equals(current.status()) && !"ACCEPTED".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot reschedule a closed appointment");
         }
 
@@ -151,9 +151,14 @@ class AppointmentBookingHelper {
                     .stream().findFirst().orElse(null);
             String link = actionUrl == null ? frontendUrl : actionUrl;
             mailer.sendHtmlEmail(email, "[FAAPS] " + title,
-                    "<div style=\"font-family:Arial,sans-serif\"><h2>Academic advising</h2><p>" + message
-                            + "</p><p><a href=\"" + link + "\">Open appointment</a></p></div>");
+                    "<div style=\"font-family:Arial,sans-serif\"><h2>Academic advising</h2><p>" + escapeHtml(message)
+                            + "</p><p><a href=\"" + escapeHtml(link) + "\">Open appointment</a></p></div>");
         }
+    }
+
+    private String escapeHtml(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     LocalDateTime parseRangeBoundary(String value, boolean endOfDay) {

@@ -125,6 +125,41 @@ public class AppointmentFeedbackService {
         return report(sessionId, false);
     }
 
+    public Map<String, Object> ratings(UUID sessionId, UUID viewerId, String role) {
+        String normalized = role.toUpperCase(java.util.Locale.ROOT);
+        if (!"STUDENT".equals(normalized) && !"ADVISOR".equals(normalized)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid appointment role");
+        }
+        ownedSession(sessionId, "STUDENT".equals(normalized) ? "student_id" : "advisor_id", viewerId);
+        List<Map<String, Object>> rows = ratingRows(sessionId);
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("myRating", rows.stream().filter(row -> normalized.equals(row.get("raterRole"))).findFirst().orElse(null));
+        result.put("counterpartRating", "ADVISOR".equals(normalized)
+                ? rows.stream().filter(row -> "STUDENT".equals(row.get("raterRole"))).findFirst().orElse(null)
+                : null);
+        return result;
+    }
+
+    public List<Map<String, Object>> ratingRows(UUID sessionId) {
+        return jdbc.query("""
+                SELECT id,rater_user_id,rater_role,ratee_user_id,overall,criterion_1,criterion_2,criterion_3,comment,created_at
+                FROM appointment_ratings WHERE session_id=? ORDER BY created_at
+                """, (rs, row) -> {
+            Map<String, Object> value = new java.util.LinkedHashMap<>();
+            value.put("id", rs.getString("id"));
+            value.put("raterUserId", rs.getString("rater_user_id"));
+            value.put("raterRole", rs.getString("rater_role"));
+            value.put("rateeUserId", rs.getString("ratee_user_id"));
+            value.put("overall", rs.getInt("overall"));
+            value.put("criterion1", rs.getInt("criterion_1"));
+            value.put("criterion2", rs.getInt("criterion_2"));
+            value.put("criterion3", rs.getInt("criterion_3"));
+            value.put("comment", rs.getString("comment"));
+            value.put("createdAt", rs.getTimestamp("created_at"));
+            return value;
+        }, sessionId.toString());
+    }
+
     private Map<String, Object> report(UUID sessionId, boolean redactInternal) {
         List<Map<String, Object>> rows = jdbc.query("""
                 SELECT id,session_id,summary,outcome,internal_note,created_by,created_at,updated_at

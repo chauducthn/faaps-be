@@ -25,7 +25,7 @@ import vn.edu.fpt.faaps.auth.model.AuthSession;
 @RestController
 @RequestMapping("/api/advisor/google-calendar")
 public class GoogleCalendarOAuthController {
-    private static final String SCOPE = "https://www.googleapis.com/auth/calendar.events";
+    private static final String SCOPE = "openid email https://www.googleapis.com/auth/calendar.events";
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
     private final TokenCipher cipher;
@@ -65,27 +65,34 @@ public class GoogleCalendarOAuthController {
     }
 
     @GetMapping("/callback")
-    public RedirectView callback(@RequestParam String code, @RequestParam String state) {
+    public RedirectView callback(@RequestParam(required = false) String code,
+            @RequestParam(required = false) String state) {
+        if (code == null || code.isBlank() || state == null || state.isBlank()) return redirect("error");
         String advisorId = redis.opsForValue().getAndDelete("faaps:google-calendar:oauth:" + state);
         if (advisorId == null || !configured()) return redirect("error");
-        @SuppressWarnings("unchecked")
-        Map<String, Object> tokens = http.post().uri("https://oauth2.googleapis.com/token")
-                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
-                .body("code=" + enc(code) + "&client_id=" + enc(clientId) + "&client_secret=" + enc(clientSecret)
-                        + "&redirect_uri=" + enc(callbackUrl) + "&grant_type=authorization_code")
-                .retrieve().body(Map.class);
-        if (tokens == null || tokens.get("refresh_token") == null) return redirect("error");
-        String accessToken = String.valueOf(tokens.get("access_token"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> profile = http.get().uri("https://www.googleapis.com/oauth2/v2/userinfo")
-                .header("Authorization", "Bearer " + accessToken).retrieve().body(Map.class);
-        String email = profile == null ? "" : String.valueOf(profile.get("email"));
-        jdbc.update("""
-                INSERT INTO google_calendar_credentials(advisor_id,google_email,refresh_token_enc,scope)
-                VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE google_email=VALUES(google_email),
-                  refresh_token_enc=VALUES(refresh_token_enc),scope=VALUES(scope),updated_at=CURRENT_TIMESTAMP
-                """, advisorId, email, cipher.encrypt(String.valueOf(tokens.get("refresh_token"))), SCOPE);
-        return redirect("connected");
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> tokens = http.post().uri("https://oauth2.googleapis.com/token")
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body("code=" + enc(code) + "&client_id=" + enc(clientId) + "&client_secret=" + enc(clientSecret)
+                            + "&redirect_uri=" + enc(callbackUrl) + "&grant_type=authorization_code")
+                    .retrieve().body(Map.class);
+            if (tokens == null || tokens.get("refresh_token") == null || tokens.get("access_token") == null)
+                return redirect("error");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> profile = http.get().uri("https://openidconnect.googleapis.com/v1/userinfo")
+                    .header("Authorization", "Bearer " + tokens.get("access_token")).retrieve().body(Map.class);
+            if (profile == null || profile.get("email") == null) return redirect("error");
+            jdbc.update("""
+                    INSERT INTO google_calendar_credentials(advisor_id,google_email,refresh_token_enc,scope)
+                    VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE google_email=VALUES(google_email),
+                      refresh_token_enc=VALUES(refresh_token_enc),scope=VALUES(scope),updated_at=CURRENT_TIMESTAMP
+                    """, advisorId, String.valueOf(profile.get("email")),
+                    cipher.encrypt(String.valueOf(tokens.get("refresh_token"))), SCOPE);
+            return redirect("connected");
+        } catch (Exception ex) {
+            return redirect("error");
+        }
     }
 
     @DeleteMapping

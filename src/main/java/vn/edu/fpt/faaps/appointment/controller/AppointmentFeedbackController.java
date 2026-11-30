@@ -19,6 +19,8 @@ import vn.edu.fpt.faaps.auth.model.AuthSession;
 
 @RestController
 public class AppointmentFeedbackController {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private vn.edu.fpt.faaps.advising.service.AdminAdvisingAnalyticsService adminAnalytics;
     private final AppointmentFeedbackService feedback;
     private final JdbcTemplate jdbc;
 
@@ -56,6 +58,16 @@ public class AppointmentFeedbackController {
         return feedback.rate(id, student.id(), "STUDENT", body);
     }
 
+    @GetMapping("/api/advisor/appointments/{id}/ratings")
+    public Map<String, Object> advisorRatings(@PathVariable UUID id, @AuthenticationPrincipal AuthSession advisor) {
+        return feedback.ratings(id, advisor.id(), "ADVISOR");
+    }
+
+    @GetMapping("/api/student/appointments/{id}/ratings")
+    public Map<String, Object> studentRatings(@PathVariable UUID id, @AuthenticationPrincipal AuthSession student) {
+        return feedback.ratings(id, student.id(), "STUDENT");
+    }
+
     @GetMapping("/api/advisor/appointments/{id}/report/revisions")
     public List<Map<String, Object>> revisions(@PathVariable UUID id, @AuthenticationPrincipal AuthSession advisor) {
         feedback.reportForAdvisor(id, advisor.id());
@@ -72,6 +84,6 @@ public class AppointmentFeedbackController {
 
     @GetMapping("/api/admin/advising-reports/sessions/{id}")
     public Map<String, Object> adminReport(@PathVariable UUID id) {
-        return feedback.reportForAdmin(id);
+        return adminAnalytics.detail(id.toString());
     }
 }
