@@ -385,9 +385,61 @@ CREATE TABLE `advising_sessions` (
   `agenda` text,
   `summary` text,
   `consultation_summary` text,
+  `consultation_mode` varchar(10) COMMENT 'CHAT, MEET, OFFLINE',
+  `preferred_location` varchar(255),
+  `confirmed_at` timestamp NULL,
+  `reminder_sent_at` timestamp NULL,
+  `report_submitted_at` timestamp NULL,
+  `google_event_id` varchar(255),
+  `meeting_link_source` varchar(10) COMMENT 'GOOGLE, MANUAL',
   `status` varchar(20) DEFAULT 'SCHEDULED' COMMENT 'SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED, NO_SHOW',
   `created_at` timestamp DEFAULT (CURRENT_TIMESTAMP),
-  `updated_at` timestamp DEFAULT (CURRENT_TIMESTAMP)
+  `updated_at` timestamp DEFAULT (CURRENT_TIMESTAMP),
+  INDEX `idx_sessions_status_sched` (`status`, `scheduled_at`)
+);
+
+CREATE TABLE `appointment_messages` (
+  `id` char(36) PRIMARY KEY,
+  `session_id` char(36) NOT NULL,
+  `sender_user_id` char(36),
+  `sender_role` varchar(10) NOT NULL,
+  `invoked_by_user_id` char(36),
+  `content` text NOT NULL,
+  `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_appointment_messages_session` (`session_id`, `created_at`),
+  FOREIGN KEY (`session_id`) REFERENCES `advising_sessions` (`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE `appointment_reports` (
+  `id` char(36) PRIMARY KEY, `session_id` char(36) NOT NULL UNIQUE,
+  `summary` text NOT NULL, `outcome` text, `internal_note` text,
+  `created_by` char(36) NOT NULL, `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (`session_id`) REFERENCES `advising_sessions` (`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE `appointment_report_revisions` (
+  `id` char(36) PRIMARY KEY, `report_id` char(36) NOT NULL,
+  `summary` text, `outcome` text, `internal_note` text, `action_items_json` json,
+  `edited_by` char(36) NOT NULL, `edited_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (`report_id`) REFERENCES `appointment_reports` (`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE `appointment_ratings` (
+  `id` char(36) PRIMARY KEY, `session_id` char(36) NOT NULL,
+  `rater_user_id` char(36) NOT NULL, `rater_role` varchar(10) NOT NULL,
+  `ratee_user_id` char(36) NOT NULL, `overall` tinyint NOT NULL,
+  `criterion_1` tinyint NOT NULL, `criterion_2` tinyint NOT NULL, `criterion_3` tinyint NOT NULL,
+  `comment` text, `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY `uq_appointment_rating` (`session_id`, `rater_role`),
+  FOREIGN KEY (`session_id`) REFERENCES `advising_sessions` (`id`) ON DELETE CASCADE
+);
+
+CREATE TABLE `google_calendar_credentials` (
+  `advisor_id` char(36) PRIMARY KEY, `google_email` varchar(255) NOT NULL,
+  `refresh_token_enc` text NOT NULL, `scope` varchar(500),
+  `connected_at` timestamp DEFAULT CURRENT_TIMESTAMP, `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (`advisor_id`) REFERENCES `advisors` (`user_id`) ON DELETE CASCADE
 );
 
 CREATE TABLE `advising_notes` (

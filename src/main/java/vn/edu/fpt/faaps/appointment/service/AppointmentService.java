@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,6 +23,9 @@ import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.ConfigureAvailabilityDto
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.RescheduleAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.UpdateAppointmentStatusDto;
 import vn.edu.fpt.faaps.appointment.repository.AppointmentReadRepository;
+import vn.edu.fpt.faaps.appointment.google.GoogleMeetProvisioner;
+import vn.edu.fpt.faaps.infrastructure.mail.EmailService;
+import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
 
 @Service
 public class AppointmentService {
@@ -31,11 +36,20 @@ public class AppointmentService {
     private final AppointmentStatusHelper statusHelper;
 
     public AppointmentService(JdbcTemplate jdbc) {
+        this(jdbc, null, null, null, "http://localhost:5173");
+    }
+
+    @Autowired
+    public AppointmentService(JdbcTemplate jdbc, AdminNotificationPublisher publisher, EmailService mailer,
+            GoogleMeetProvisioner meetProvisioner,
+            @Value("${faaps.frontend-url:http://localhost:5173}") String frontendUrl) {
         this.jdbc = jdbc;
         this.reads = new AppointmentReadRepository(jdbc);
         this.availability = new AppointmentAvailabilityHelper(jdbc, this.reads);
         this.booking = new AppointmentBookingHelper(jdbc, this.reads);
+        this.booking.setDelivery(publisher, mailer, frontendUrl);
         this.statusHelper = new AppointmentStatusHelper(jdbc, this.reads, this.booking);
+        this.statusHelper.setMeetProvisioner(meetProvisioner);
     }
 
     public List<AdvisorOptionDto> listAdvisorsForStudent(UUID studentId) {

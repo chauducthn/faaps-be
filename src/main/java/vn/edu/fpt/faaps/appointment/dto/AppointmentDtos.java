@@ -35,20 +35,27 @@ public class AppointmentDtos {
             UUID advisorId,
             @NotBlank String startTime,
             @NotBlank String reason,
-            UUID advisingRequestId
+            UUID advisingRequestId,
+            @NotBlank String consultationMode,
+            String preferredLocation
     ) {
+        public BookAppointmentDto(UUID advisorId, String startTime, String reason, UUID advisingRequestId) {
+            this(advisorId, startTime, reason, advisingRequestId, "MEET", null);
+        }
         public BookAppointmentDto(UUID advisorId, String startTime, String reason) {
-            this(advisorId, startTime, reason, null);
+            this(advisorId, startTime, reason, null, "MEET", null);
         }
     }
 
     public record UpdateAppointmentStatusDto(
             @NotBlank String status,
             String reason,
-            String consultationSummary
+            String consultationSummary,
+            String meetingLink,
+            String location
     ) {
         public UpdateAppointmentStatusDto(String status, String reason) {
-            this(status, reason, null);
+            this(status, reason, null, null, null);
         }
     }
 
@@ -73,19 +80,29 @@ public class AppointmentDtos {
             String status,
             String decisionNote,
             String consultationSummary,
-            String createdAt
+            String createdAt,
+            String consultationMode,
+            String location,
+            String meetingLink,
+            String confirmedAt
     ) {
+        public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
+                String advisingRequestId, String startTime, String endTime, String reason, String status,
+                String decisionNote, String consultationSummary, String createdAt) {
+            this(id, studentId, studentName, studentCode, advisingRequestId, startTime, endTime, reason, status,
+                    decisionNote, consultationSummary, createdAt, null, null, null, null);
+        }
         public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String startTime, String endTime, String reason, String status, String decisionNote,
                 String consultationSummary, String createdAt) {
             this(id, studentId, studentName, studentCode, null, startTime, endTime, reason, status,
-                    decisionNote, consultationSummary, createdAt);
+                    decisionNote, consultationSummary, createdAt, null, null, null, null);
         }
 
         public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String startTime, String endTime, String reason, String status, String decisionNote, String createdAt) {
             this(id, studentId, studentName, studentCode, null, startTime, endTime, reason, status, decisionNote,
-                    "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt);
+                    "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt, null, null, null, null);
         }
     }
 
@@ -103,20 +120,25 @@ public class AppointmentDtos {
             String status,
             String decisionNote,
             String consultationSummary,
-            String createdAt
+            String createdAt,
+            String consultationMode,
+            String location,
+            String meetingLink,
+            String confirmedAt
     ) {
         public BookedAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String advisorId, String advisorName, String startTime, String endTime, String reason,
                 String status, String decisionNote, String consultationSummary, String createdAt) {
             this(id, studentId, studentName, studentCode, advisorId, advisorName, null, startTime, endTime,
-                    reason, status, decisionNote, consultationSummary, createdAt);
+                    reason, status, decisionNote, consultationSummary, createdAt, null, null, null, null);
         }
 
         public BookedAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String advisorId, String advisorName, String startTime, String endTime, String reason,
                 String status, String decisionNote, String createdAt) {
             this(id, studentId, studentName, studentCode, advisorId, advisorName, null, startTime, endTime, reason,
-                    status, decisionNote, "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt);
+                    status, decisionNote, "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt,
+                    null, null, null, null);
         }
     }
 }

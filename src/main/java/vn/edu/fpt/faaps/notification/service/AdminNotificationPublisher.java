@@ -71,6 +71,10 @@ public class AdminNotificationPublisher {
         });
     }
 
+    public void notifyAppointment(String userId, Object payload) {
+        publishAfterCommit(() -> dispatch(userId, "/queue/appointments", payload));
+    }
+
     private void dispatch(String userId, String destination, Object event) {
         if (redisPubSubEnabled && redisTemplate != null) {
             try {

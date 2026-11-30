@@ -56,6 +56,8 @@ public class AdminNotificationWebSocketConfig implements WebSocketMessageBrokerC
                         requireRole(accessor.getUser(), "ROLE_STUDENT");
                     } else if ("/user/queue/notifications".equals(dest)) {
                         requireAuthenticated(accessor.getUser());
+                    } else if ("/user/queue/appointments".equals(dest)) {
+                        requireAuthenticated(accessor.getUser());
                     } else {
                         throw new IllegalArgumentException("Subscription is not allowed");
                     }

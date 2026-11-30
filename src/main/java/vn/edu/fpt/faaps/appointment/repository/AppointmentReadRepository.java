@@ -24,14 +24,16 @@ public class AppointmentReadRepository {
     private static final String BOOKED_SELECT_WITH_CS = """
             SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                    s.advisor_id, a.full_name AS advisor_name, s.advising_request_id, s.scheduled_at, s.ended_at,
-                   s.duration_minutes, s.agenda, s.status, s.summary, s.consultation_summary, s.created_at
+                   s.duration_minutes, s.agenda, s.status, s.summary, s.consultation_summary, s.created_at,
+                   s.consultation_mode, s.location, s.meeting_link, s.confirmed_at
             FROM advising_sessions s JOIN users u ON u.id = s.student_id
             LEFT JOIN students st ON st.user_id = s.student_id JOIN users a ON a.id = s.advisor_id
             """;
     private static final String BOOKED_SELECT_LEGACY = """
             SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                    s.advisor_id, a.full_name AS advisor_name, NULL AS advising_request_id, s.scheduled_at, s.ended_at,
-                   s.duration_minutes, s.agenda, s.status, s.summary, NULL AS consultation_summary, s.created_at
+                   s.duration_minutes, s.agenda, s.status, s.summary, NULL AS consultation_summary, s.created_at,
+                   NULL AS consultation_mode, s.location, s.meeting_link, NULL AS confirmed_at
             FROM advising_sessions s JOIN users u ON u.id = s.student_id
             LEFT JOIN students st ON st.user_id = s.student_id JOIN users a ON a.id = s.advisor_id
             """;
@@ -55,7 +57,8 @@ public class AppointmentReadRepository {
             return jdbc.query("""
                     SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                            s.advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
-                           s.summary, s.consultation_summary, s.created_at
+                           s.summary, s.consultation_summary, s.created_at, s.consultation_mode, s.location,
+                           s.meeting_link, s.confirmed_at
                     FROM advising_sessions s JOIN users u ON u.id = s.student_id
                     LEFT JOIN students st ON st.user_id = s.student_id
                     WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
@@ -65,7 +68,8 @@ public class AppointmentReadRepository {
             return jdbc.query("""
                     SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                            NULL AS advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
-                           s.summary, NULL AS consultation_summary, s.created_at
+                           s.summary, NULL AS consultation_summary, s.created_at, NULL AS consultation_mode,
+                           s.location, s.meeting_link, NULL AS confirmed_at
                     FROM advising_sessions s JOIN users u ON u.id = s.student_id
                     LEFT JOIN students st ON st.user_id = s.student_id
                     WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
@@ -119,7 +123,9 @@ public class AppointmentReadRepository {
         return new AdvisorAppointmentDto(rs.getString("id"), rs.getString("student_id"),
                 rs.getString("student_name"), rs.getString("student_code"), rs.getString("advising_request_id"),
                 start.format(ISO_DT), end.format(ISO_DT), rs.getString("agenda"), status,
-                decisionNote, consultationSummary, created == null ? null : created.toLocalDateTime().format(ISO_DT));
+                decisionNote, consultationSummary, created == null ? null : created.toLocalDateTime().format(ISO_DT),
+                rs.getString("consultation_mode"), rs.getString("location"), rs.getString("meeting_link"),
+                rs.getTimestamp("confirmed_at") == null ? null : rs.getTimestamp("confirmed_at").toLocalDateTime().format(ISO_DT));
     }
 
     private BookedAppointmentDto mapBooked(ResultSet rs, int row) throws SQLException {
@@ -137,7 +143,9 @@ public class AppointmentReadRepository {
                 rs.getString("student_name"), rs.getString("student_code"), rs.getString("advisor_id"),
                 rs.getString("advisor_name"), rs.getString("advising_request_id"), start.format(ISO_DT),
                 end.format(ISO_DT), rs.getString("agenda"), status, decisionNote, consultationSummary,
-                created == null ? null : created.toLocalDateTime().format(ISO_DT));
+                created == null ? null : created.toLocalDateTime().format(ISO_DT),
+                rs.getString("consultation_mode"), rs.getString("location"), rs.getString("meeting_link"),
+                rs.getTimestamp("confirmed_at") == null ? null : rs.getTimestamp("confirmed_at").toLocalDateTime().format(ISO_DT));
     }
 
     private LocalDateTime end(ResultSet rs, LocalDateTime start) throws SQLException {
