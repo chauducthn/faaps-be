@@ -28,22 +28,33 @@ public class AppointmentDtos {
             String id,
             String fullName,
             String email,
-            boolean assigned
-    ) {}
+            boolean assigned,
+            List<String> majors,
+            List<String> cohorts
+    ) {
+        public AdvisorOptionDto(String id, String fullName, String email, boolean assigned) {
+            this(id, fullName, email, assigned, List.of(), List.of());
+        }
+    }
 
     public record BookAppointmentDto(
             UUID advisorId,
             @NotBlank String startTime,
+            String endTime,
             @NotBlank String reason,
             UUID advisingRequestId,
             @NotBlank String consultationMode,
             String preferredLocation
     ) {
+        public BookAppointmentDto(UUID advisorId, String startTime, String reason, UUID advisingRequestId,
+                String consultationMode, String preferredLocation) {
+            this(advisorId, startTime, null, reason, advisingRequestId, consultationMode, preferredLocation);
+        }
         public BookAppointmentDto(UUID advisorId, String startTime, String reason, UUID advisingRequestId) {
-            this(advisorId, startTime, reason, advisingRequestId, "MEET", null);
+            this(advisorId, startTime, null, reason, advisingRequestId, "MEET", null);
         }
         public BookAppointmentDto(UUID advisorId, String startTime, String reason) {
-            this(advisorId, startTime, reason, null, "MEET", null);
+            this(advisorId, startTime, null, reason, null, "MEET", null);
         }
     }
 

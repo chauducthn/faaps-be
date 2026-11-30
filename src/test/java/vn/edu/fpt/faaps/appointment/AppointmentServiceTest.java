@@ -145,10 +145,16 @@ class AppointmentServiceTest {
         assertEquals("COMPLETED", completed.status());
         assertEquals("Reviewed semester plan and approved courses.", completed.consultationSummary());
 
-        // Advisor can also mark an appointment as NO_SHOW
-        String secondSlot = slots.get(1).startTime();
+        // Booking a second appointment on the same day is blocked (max 1 booking per day)
+        String secondSlotSameDay = slots.get(1).startTime();
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
+                appointmentService.bookAppointment(studentId,
+                        new BookAppointmentDto(advisorId, secondSlotSameDay, "Duplicate day", null, "CHAT", null)));
+
+        // Advisor can also mark an appointment (on another day) as NO_SHOW
+        List<AvailableSlotDto> nextWeekSlots = appointmentService.getAvailableSlots(nextMonday.plusWeeks(1), advisorId, studentId);
         BookedAppointmentDto booked2 = appointmentService.bookAppointment(studentId,
-                new BookAppointmentDto(advisorId, secondSlot, "Follow-up meeting", null, "CHAT", null));
+                new BookAppointmentDto(advisorId, nextWeekSlots.get(0).startTime(), "Follow-up meeting", null, "CHAT", null));
         appointmentService.updateAppointmentStatus(UUID.fromString(booked2.id()), advisorId,
                 new UpdateAppointmentStatusDto("ACCEPTED", null));
         jdbc.update("UPDATE advising_sessions SET ended_at=? WHERE id=?",

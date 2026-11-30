@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,6 +38,9 @@ public class StudentFlmPreferencesService {
                     + "student_id CHAR(36) PRIMARY KEY, combo_code VARCHAR(64) NULL, english_prep VARCHAR(32) NULL, "
                     + "musical_instrument VARCHAR(32) NULL, physical_education VARCHAR(32) NULL, "
                     + "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+            jdbc.execute("CREATE TABLE IF NOT EXISTS student_transcript_choice_evidence ("
+                    + "student_id CHAR(36), course_id CHAR(36), semester_id CHAR(36), attempt_number INT, "
+                    + "course_code VARCHAR(50), PRIMARY KEY (student_id, course_id, semester_id, attempt_number))");
             try { jdbc.execute("ALTER TABLE student_curriculum_preferences ADD COLUMN physical_education VARCHAR(32) NULL"); }
             catch (RuntimeException ignored) { /* already exists */ }
         } catch (RuntimeException ignored) { /* minimal test schema */ }
@@ -52,7 +57,16 @@ public class StudentFlmPreferencesService {
     @Transactional
     public PreferencesView save(UUID studentId, String majorCode, String comboCode,
             String englishPrep, String musicalInstrument, String physicalEducation) {
-        String c = norm(comboCode), e = norm(englishPrep), m = norm(musicalInstrument), p = norm(physicalEducation);
+        jdbc.query("SELECT user_id FROM students WHERE user_id = ? FOR UPDATE",
+                (rs, row) -> rs.getString(1), studentId.toString());
+        Stored detected = reconcile(studentId, majorCode,
+                new Stored(norm(comboCode), norm(englishPrep), norm(musicalInstrument), norm(physicalEducation)));
+        persist(studentId, detected);
+        return get(studentId, majorCode, null);
+    }
+
+    private void persist(UUID studentId, Stored prefs) {
+        String c = prefs.comboCode(), e = prefs.englishPrep(), m = prefs.musicalInstrument(), p = prefs.physicalEducation();
         int updated = jdbc.update("UPDATE student_curriculum_preferences SET combo_code = ?, english_prep = ?, "
                 + "musical_instrument = ?, physical_education = ?, updated_at = CURRENT_TIMESTAMP WHERE student_id = ?",
                 c, e, m, p, studentId.toString());
@@ -61,7 +75,76 @@ public class StudentFlmPreferencesService {
                     + "(student_id, combo_code, english_prep, musical_instrument, physical_education) VALUES (?, ?, ?, ?, ?)",
                     studentId.toString(), c, e, m, p);
         }
-        return get(studentId, majorCode, null);
+    }
+
+    /** Called inside the transcript import transaction, after its records have been applied. */
+    public List<String> synchronizeTranscript(UUID studentId, List<vn.edu.fpt.faaps.academic.dto.TranscriptDtos.ImportRow> rows,
+            boolean replaceAll) {
+        if (replaceAll) jdbc.update("DELETE FROM student_transcript_choice_evidence WHERE student_id = ?", studentId.toString());
+        for (var row : rows) {
+            jdbc.update("DELETE FROM student_transcript_choice_evidence WHERE student_id=? AND course_id=? AND semester_id=? AND attempt_number=?",
+                    studentId.toString(), row.courseId(), row.semesterId(), row.attemptNumber());
+            jdbc.update("INSERT INTO student_transcript_choice_evidence (student_id,course_id,semester_id,attempt_number,course_code) VALUES (?,?,?,?,?)",
+                    studentId.toString(), row.courseId(), row.semesterId(), row.attemptNumber(), row.courseCode());
+        }
+        String major = jdbc.query("SELECT m.code FROM students s LEFT JOIN majors m ON m.id=s.major_id WHERE s.user_id=?",
+                (rs, n) -> rs.getString(1), studentId.toString()).stream().findFirst().orElse(null);
+        Stored before = loadStored(studentId);
+        Stored after = reconcile(studentId, major, before);
+        persist(studentId, after);
+        List<String> synced = new ArrayList<>();
+        if (after.comboCode() != null && !after.comboCode().equals(before.comboCode())) {
+            synced.add("Combo: " + after.comboCode());
+        }
+        if (after.physicalEducation() != null && !after.physicalEducation().equals(before.physicalEducation())) {
+            synced.add("Physical Education: " + after.physicalEducation());
+        }
+        if (after.musicalInstrument() != null && !after.musicalInstrument().equals(before.musicalInstrument())) {
+            synced.add("Instrument: " + after.musicalInstrument());
+        }
+        return synced;
+    }
+
+    public void synchronizeAcademicInfo(UUID studentId, String majorCode) {
+        if (groupService != null) persist(studentId, reconcile(studentId, majorCode, loadStored(studentId)));
+    }
+
+    private Stored reconcile(UUID studentId, String majorCode, Stored requested) {
+        if (groupService == null) return requested;
+        Set<String> codes = new HashSet<>(jdbc.query("""
+                SELECT COALESCE(e.course_code, c.code) FROM student_course_records r
+                JOIN courses c ON c.id=r.course_id
+                LEFT JOIN student_transcript_choice_evidence e ON e.student_id=r.student_id
+                  AND e.course_id=r.course_id AND e.semester_id=r.semester_id AND e.attempt_number=r.attempt_number
+                WHERE r.student_id=? AND r.status <> 'WITHDRAWN'
+                """, (rs, n) -> rs.getString(1).strip().toUpperCase(Locale.ROOT), studentId.toString()));
+        String combo = majorCode == null || majorCode.isBlank() ? requested.comboCode()
+                : uniqueGroup(resolveCombos(majorCode, null), codes, requested.comboCode());
+        String pe = uniqueGroup(groupService.findPhysicalEdCombos(), codes, requested.physicalEducation());
+        List<String> instruments = resolveInstruments().stream()
+                .filter(opt -> codes.stream().anyMatch(code -> instrumentFamily(code).equals(instrumentFamily(opt.code()))))
+                .map(NamedOption::code).distinct().toList();
+        return new Stored(combo, requested.englishPrep(),
+                instruments.size() == 1 ? instruments.get(0) : requested.musicalInstrument(), pe);
+    }
+
+    private static String instrumentFamily(String code) {
+        return code.toUpperCase(Locale.ROOT).replace('Đ', 'D').replaceAll("\\d+$", "");
+    }
+
+    private static String uniqueGroup(List<ComboOption> options, Set<String> codes, String fallback) {
+        Set<String> relevant = new HashSet<>();
+        for (ComboOption option : options) for (SlotCourse course : option.courses()) {
+            String code = course.code().toUpperCase(Locale.ROOT);
+            if (codes.contains(code)) relevant.add(code);
+        }
+        if (relevant.isEmpty()) return fallback;
+        List<String> matches = options.stream().filter(option -> {
+            Set<String> members = new HashSet<>();
+            for (SlotCourse course : option.courses()) members.add(course.code().toUpperCase(Locale.ROOT));
+            return members.containsAll(relevant);
+        }).map(ComboOption::code).distinct().toList();
+        return matches.size() == 1 ? matches.get(0) : fallback;
     }
 
     public List<CurriculumCourse> apply(UUID studentId, String majorCode, List<CurriculumCourse> raw) {

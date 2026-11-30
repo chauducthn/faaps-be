@@ -57,10 +57,11 @@ public class AppointmentChatService {
         }
         boolean invokesAi = java.util.regex.Pattern.compile("(?i)(?<!\\w)@AI\\b").matcher(content).find();
         if (invokesAi) {
+            java.sql.Timestamp oneHourAgo = java.sql.Timestamp.from(java.time.Instant.now().minus(1, java.time.temporal.ChronoUnit.HOURS));
             Integer used = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM appointment_messages WHERE session_id=? AND sender_role IN ('STUDENT','ADVISOR')
-                      AND LOWER(content) LIKE '%@ai%' AND created_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
-                    """, Integer.class, sessionId.toString());
+                      AND LOWER(content) LIKE '%@ai%' AND created_at >= ?
+                    """, Integer.class, sessionId.toString(), oneHourAgo);
             if (used != null && used >= 10) {
                 throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                         "AI limit for this appointment has been reached; try again in one hour");

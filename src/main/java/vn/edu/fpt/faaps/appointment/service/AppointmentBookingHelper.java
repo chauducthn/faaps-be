@@ -51,9 +51,28 @@ class AppointmentBookingHelper {
         }
 
         LocalDateTime start = parseDateTime(input.startTime());
-        LocalDateTime end = start.plusMinutes(30);
+        LocalDateTime end = (input.endTime() != null && !input.endTime().isBlank())
+                ? parseDateTime(input.endTime())
+                : start.plusMinutes(30);
+        long durationMinutes = java.time.Duration.between(start, end).toMinutes();
+        if (durationMinutes < 15 || durationMinutes > 120) {
+            throw new IllegalArgumentException("You can book at most 4 contiguous slots (120 minutes) per appointment");
+        }
         if (start.isBefore(LocalDateTime.now())) {
             throw new IllegalArgumentException("Cannot book appointment in the past");
+        }
+
+        LocalDateTime dayStart = start.toLocalDate().atStartOfDay();
+        LocalDateTime dayEnd = dayStart.plusDays(1);
+        Integer sameDayCount = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM advising_sessions
+                WHERE student_id = ?
+                  AND status IN ('PENDING', 'ACCEPTED', 'SCHEDULED', 'IN_PROGRESS', 'AWAITING_REPORT', 'COMPLETED')
+                  AND scheduled_at >= ? AND scheduled_at < ?
+                """, Integer.class, studentId.toString(), Timestamp.valueOf(dayStart), Timestamp.valueOf(dayEnd));
+        if (sameDayCount != null && sameDayCount > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "You can only book 1 appointment per day");
         }
 
         Integer conflict = jdbc.queryForObject("""
@@ -72,16 +91,16 @@ class AppointmentBookingHelper {
                 INSERT INTO advising_sessions (id, student_id, advisor_id, session_type, consultation_mode,
                                                preferred_location, scheduled_at, ended_at, duration_minutes, status,
                                                agenda, summary, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 30, 'PENDING', ?, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """, sessionId, studentId.toString(), advisorId.toString(),
                 "OFFLINE".equals(mode) ? "SCHEDULED" : "VIRTUAL", mode, location,
-                Timestamp.valueOf(start), Timestamp.valueOf(end), input.reason().strip());
+                Timestamp.valueOf(start), Timestamp.valueOf(end), (int) durationMinutes, input.reason().strip());
         if (input.advisingRequestId() != null) {
             linkAdvisingRequest(sessionId, studentId, input.advisingRequestId());
         }
 
         notifyAppointmentUser(advisorId.toString(), "New Appointment Request",
-                "A student booked a 30-minute appointment.", UUID.fromString(sessionId));
+                "A student booked a " + durationMinutes + "-minute appointment.", UUID.fromString(sessionId));
         return reads.appointment(UUID.fromString(sessionId));
     }
 

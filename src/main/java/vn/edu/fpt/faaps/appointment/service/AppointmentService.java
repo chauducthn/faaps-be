@@ -57,6 +57,34 @@ public class AppointmentService {
     public List<AdvisorOptionDto> listAdvisorsForStudent(UUID studentId) {
         UUID assigned = reads.assignedAdvisor(studentId);
         String assignedId = assigned == null ? "" : assigned.toString();
+        Map<String, java.util.Set<String>> majorsByAdvisor = new java.util.HashMap<>();
+        Map<String, java.util.Set<String>> cohortsByAdvisor = new java.util.HashMap<>();
+        try {
+            jdbc.query("""
+                    SELECT ca.advisor_id, m.code AS major_code, cv.version AS cohort_code
+                    FROM cohort_advisors ca
+                    JOIN curriculum_versions cv ON cv.id = ca.cohort_id
+                    LEFT JOIN majors m ON m.id = cv.major_id
+                    UNION
+                    SELECT saa.advisor_id, m.code AS major_code, cv.version AS cohort_code
+                    FROM student_advisor_assignments saa
+                    JOIN students st ON st.user_id = saa.student_id
+                    LEFT JOIN majors m ON m.id = st.major_id
+                    LEFT JOIN curriculum_versions cv ON cv.id = st.curriculum_version_id
+                    """, rs -> {
+                String advisorId = rs.getString("advisor_id");
+                String major = rs.getString("major_code");
+                String cohort = rs.getString("cohort_code");
+                if (advisorId != null && major != null && !major.isBlank()) {
+                    majorsByAdvisor.computeIfAbsent(advisorId, k -> new java.util.TreeSet<>()).add(major.strip());
+                }
+                if (advisorId != null && cohort != null && !cohort.isBlank()) {
+                    cohortsByAdvisor.computeIfAbsent(advisorId, k -> new java.util.TreeSet<>()).add(cohort.strip());
+                }
+            });
+        } catch (org.springframework.dao.DataAccessException ignored) {
+            // Minimal test schemas may not include cohort_advisors / curriculum_versions.
+        }
         return jdbc.query("""
                 SELECT u.id, u.full_name, u.email
                 FROM advisors a
@@ -65,7 +93,10 @@ public class AppointmentService {
                 ORDER BY CASE WHEN u.id = ? THEN 0 ELSE 1 END, u.full_name ASC
                 """, (rs, rowNum) -> {
             String id = rs.getString("id");
-            return new AdvisorOptionDto(id, rs.getString("full_name"), rs.getString("email"), id.equals(assignedId));
+            List<String> majors = List.copyOf(majorsByAdvisor.getOrDefault(id, java.util.Set.of()));
+            List<String> cohorts = List.copyOf(cohortsByAdvisor.getOrDefault(id, java.util.Set.of()));
+            return new AdvisorOptionDto(id, rs.getString("full_name"), rs.getString("email"),
+                    id.equals(assignedId), majors, cohorts);
         }, assignedId);
     }
 
