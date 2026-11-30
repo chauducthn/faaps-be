@@ -40,17 +40,20 @@ public class AppointmentLifecycleScheduler {
     }
 
     private void remindUpcoming() {
+        java.time.Instant now = java.time.Instant.now();
+        java.sql.Timestamp windowStart = java.sql.Timestamp.from(now);
+        java.sql.Timestamp windowEnd = java.sql.Timestamp.from(now.plus(15, java.time.temporal.ChronoUnit.MINUTES));
         List<Session> due = jdbc.query("""
                 SELECT s.id,s.student_id,s.advisor_id,s.scheduled_at,s.consultation_mode,s.meeting_link,s.location,
                        us.email AS student_email,us.full_name AS student_name,ua.email AS advisor_email,ua.full_name AS advisor_name
                 FROM advising_sessions s JOIN users us ON us.id=s.student_id JOIN users ua ON ua.id=s.advisor_id
                 WHERE s.status='ACCEPTED' AND s.reminder_sent_at IS NULL
-                  AND s.scheduled_at BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 15 MINUTE)
+                  AND s.scheduled_at BETWEEN ? AND ?
                 """, (rs, row) -> new Session(rs.getString("id"), rs.getString("student_id"),
                 rs.getString("advisor_id"), rs.getTimestamp("scheduled_at").toInstant(),
                 rs.getString("consultation_mode"), rs.getString("meeting_link"), rs.getString("location"),
                 rs.getString("student_email"), rs.getString("student_name"), rs.getString("advisor_email"),
-                rs.getString("advisor_name")));
+                rs.getString("advisor_name")), windowStart, windowEnd);
         for (Session session : due) {
             int claimed = jdbc.update("""
                     UPDATE advising_sessions SET reminder_sent_at=CURRENT_TIMESTAMP

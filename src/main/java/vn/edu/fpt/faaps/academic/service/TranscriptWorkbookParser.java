@@ -143,6 +143,9 @@ public class TranscriptWorkbookParser {
         List<Object[]> courseRow = resolveCourse(upperCourse);
         String courseId = courseRow.isEmpty() ? null : (String) courseRow.get(0)[0];
         String canonicalCode = courseRow.isEmpty() ? course : (String) courseRow.get(0)[1];
+        // Keep the concrete instrument as evidence when the catalog only has its elective placeholder.
+        if ("TMI_ELE".equalsIgnoreCase(canonicalCode) && upperCourse.startsWith("TMI")
+                && !"TMI_ELE".equals(upperCourse)) canonicalCode = upperCourse;
         String semesterId = resolveOrCreateSemester(semester);
         if (courseId == null) error = "CourseCode not found";
         if (semesterId == null) error = "SemesterCode not found";

@@ -17,14 +17,21 @@ public class TranscriptImportService {
     private final JdbcTemplate jdbc;
     private final TranscriptWorkbookParser parser;
     private final TranscriptOcrParser ocrParser;
+    private final StudentFlmPreferencesService preferences;
 
     public TranscriptImportService(JdbcTemplate jdbc, TranscriptWorkbookParser parser) { this(jdbc, parser, null); }
 
-    @Autowired
     public TranscriptImportService(JdbcTemplate jdbc, TranscriptWorkbookParser parser, TranscriptOcrParser ocrParser) {
+        this(jdbc, parser, ocrParser, new StudentFlmPreferencesService(jdbc, new FlmSubjectGroupService(jdbc)));
+    }
+
+    @Autowired
+    public TranscriptImportService(JdbcTemplate jdbc, TranscriptWorkbookParser parser, TranscriptOcrParser ocrParser,
+            StudentFlmPreferencesService preferences) {
         this.jdbc = jdbc;
         this.parser = parser;
         this.ocrParser = ocrParser;
+        this.preferences = preferences;
     }
 
     @Transactional
@@ -81,10 +88,10 @@ public class TranscriptImportService {
         }
         List<ImportRow> rows = allRows.stream().filter(row -> row.error() == null).toList();
         if (rows.isEmpty()) throw new IllegalArgumentException("No valid transcript rows to import");
-        applyRowsAndRecalculate(studentId, rows, false);
+        List<String> synced = applyRowsAndRecalculate(studentId, rows, false);
         jdbc.update("UPDATE student_transcript_imports SET status='CONFIRMED',confirmed_at=CURRENT_TIMESTAMP WHERE id=?",
                 importId.toString());
-        return new ImportResult(importId.toString(), rows.size(), "CONFIRMED");
+        return new ImportResult(importId.toString(), rows.size(), "CONFIRMED", synced);
     }
 
     @Transactional
@@ -96,10 +103,10 @@ public class TranscriptImportService {
         if (state.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Import not found");
         List<ImportRow> rows = rows(importId).stream().filter(row -> row.error() == null).toList();
         if (rows.isEmpty()) throw new IllegalArgumentException("This import version has no valid rows");
-        applyRowsAndRecalculate(studentId, rows, true);
+        List<String> synced = applyRowsAndRecalculate(studentId, rows, true);
         jdbc.update("UPDATE student_transcript_imports SET status='CONFIRMED',confirmed_at=CURRENT_TIMESTAMP WHERE id=?",
                 importId.toString());
-        return new ImportResult(importId.toString(), rows.size(), "CONFIRMED");
+        return new ImportResult(importId.toString(), rows.size(), "CONFIRMED", synced);
     }
 
     @Transactional
@@ -120,8 +127,9 @@ public class TranscriptImportService {
         }
     }
 
-    private void applyRowsAndRecalculate(UUID studentId, List<ImportRow> rows, boolean replaceAll) {
+    private List<String> applyRowsAndRecalculate(UUID studentId, List<ImportRow> rows, boolean replaceAll) {
         TranscriptScoreRecalculator.applyRowsAndRecalculate(jdbc, studentId, rows, replaceAll);
+        return preferences.synchronizeTranscript(studentId, rows, replaceAll);
     }
 
     public List<ImportHistory> history(UUID studentId) {

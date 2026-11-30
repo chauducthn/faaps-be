@@ -62,7 +62,21 @@ public class AdminAdvisingReportService {
                           AND (? IS NULL OR s.scheduled_at >= ?)
                           AND (? IS NULL OR s.scheduled_at < ?)) AS email_outreaches,
                        (SELECT COUNT(*) FROM advising_requests r
-                        WHERE r.advisor_id = u.id AND r.status = 'PENDING') AS pending_requests
+                        WHERE r.advisor_id = u.id AND r.status = 'PENDING') AS pending_requests,
+                       (SELECT COUNT(*) FROM advising_sessions s
+                        WHERE s.advisor_id = u.id AND s.status = 'NO_SHOW'
+                          AND (? IS NULL OR s.scheduled_at >= ?) AND (? IS NULL OR s.scheduled_at < ?)) AS no_show_sessions,
+                       (SELECT ROUND(AVG(ar.overall),2) FROM appointment_ratings ar
+                        JOIN advising_sessions s ON s.id=ar.session_id
+                        WHERE s.advisor_id=u.id AND ar.rater_role='STUDENT'
+                          AND (? IS NULL OR s.scheduled_at >= ?) AND (? IS NULL OR s.scheduled_at < ?)) AS student_rating,
+                       (SELECT COUNT(*) FROM advising_sessions s
+                        WHERE s.advisor_id=u.id AND s.status='COMPLETED' AND s.report_submitted_at IS NOT NULL
+                          AND s.report_submitted_at <= DATE_ADD(s.ended_at, INTERVAL 48 HOUR)
+                          AND (? IS NULL OR s.scheduled_at >= ?) AND (? IS NULL OR s.scheduled_at < ?)) AS timely_reports,
+                       (SELECT COUNT(*) FROM advising_sessions s
+                        WHERE s.advisor_id=u.id AND s.status='COMPLETED'
+                          AND (? IS NULL OR s.scheduled_at >= ?) AND (? IS NULL OR s.scheduled_at < ?)) AS completed_for_reports
                 FROM advisors a
                 JOIN users u ON u.id = a.user_id
                 ORDER BY completed_sessions DESC, u.full_name ASC
@@ -75,7 +89,15 @@ public class AdminAdvisingReportService {
                         rs.getInt("assigned_students"),
                         rs.getInt("completed_sessions"),
                         rs.getInt("email_outreaches"),
-                        rs.getInt("pending_requests")),
+                        rs.getInt("pending_requests"),
+                        rs.getInt("no_show_sessions"),
+                        rs.getObject("student_rating") == null ? null : rs.getDouble("student_rating"),
+                        rs.getInt("timely_reports"),
+                        rs.getInt("completed_for_reports")),
+                range.startTs(), range.startTs(), range.endTs(), range.endTs(),
+                range.startTs(), range.startTs(), range.endTs(), range.endTs(),
+                range.startTs(), range.startTs(), range.endTs(), range.endTs(),
+                range.startTs(), range.startTs(), range.endTs(), range.endTs(),
                 range.startTs(), range.startTs(), range.endTs(), range.endTs(),
                 range.startTs(), range.startTs(), range.endTs(), range.endTs(),
                 capped);
@@ -91,11 +113,12 @@ public class AdminAdvisingReportService {
                 summary.contactedAtRisk(), summary.coverageRate(), summary.totalSessions(),
                 summary.onlineSessions(), summary.offlineSessions(), summary.emailSessions(),
                 summary.completedSessions(), summary.noShowSessions()));
-        csv.append("Advisor Name,Email,Assigned Students,Completed Sessions,Email Outreaches,Pending Requests\r\n");
+        csv.append("Advisor Name,Email,Assigned Students,Completed Sessions,Email Outreaches,Pending Requests,No-show Sessions,Student Rating,Reports Within 48h,Completed With Report\r\n");
         for (AdvisorEffectivenessRow row : advisors) {
-            csv.append(String.format("%s,%s,%d,%d,%d,%d\r\n",
+            csv.append(String.format("%s,%s,%d,%d,%d,%d,%d,%s,%d,%d\r\n",
                     csvCell(row.fullName()), csvCell(row.email()), row.assignedStudents(),
-                    row.completedSessions(), row.emailOutreaches(), row.pendingRequests()));
+                    row.completedSessions(), row.emailOutreaches(), row.pendingRequests(), row.noShowSessions(),
+                    row.studentRating() == null ? "" : row.studentRating(), row.timelyReports(), row.completedForReports()));
         }
         return csv.toString().getBytes(StandardCharsets.UTF_8);
     }
@@ -188,5 +211,9 @@ public class AdminAdvisingReportService {
             int assignedStudents,
             int completedSessions,
             int emailOutreaches,
-            int pendingRequests) {}
+            int pendingRequests,
+            int noShowSessions,
+            Double studentRating,
+            int timelyReports,
+            int completedForReports) {}
 }

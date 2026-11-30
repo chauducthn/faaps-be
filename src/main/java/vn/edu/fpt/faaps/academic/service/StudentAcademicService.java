@@ -65,7 +65,9 @@ public class StudentAcademicService {
 
     @Transactional
     public Profile changeCurriculum(UUID studentId, UUID curriculumVersionId) {
-        return profileUpdater.changeCurriculum(studentId, curriculumVersionId);
+        Profile updated = profileUpdater.changeCurriculum(studentId, curriculumVersionId);
+        flmPreferences.synchronizeAcademicInfo(studentId, updated.majorCode());
+        return updated;
     }
 
     /**
