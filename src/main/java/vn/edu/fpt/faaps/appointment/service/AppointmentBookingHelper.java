@@ -14,17 +14,36 @@ import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookedAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.RescheduleAppointmentDto;
 import vn.edu.fpt.faaps.appointment.repository.AppointmentReadRepository;
+import vn.edu.fpt.faaps.infrastructure.mail.EmailService;
+import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
 
 class AppointmentBookingHelper {
     private final JdbcTemplate jdbc;
     private final AppointmentReadRepository reads;
+    private AdminNotificationPublisher publisher;
+    private EmailService mailer;
+    private String frontendUrl = "http://localhost:5173";
 
     AppointmentBookingHelper(JdbcTemplate jdbc, AppointmentReadRepository reads) {
         this.jdbc = jdbc;
         this.reads = reads;
     }
 
+    void setDelivery(AdminNotificationPublisher publisher, EmailService mailer, String frontendUrl) {
+        this.publisher = publisher;
+        this.mailer = mailer;
+        this.frontendUrl = frontendUrl.replaceAll("/$", "");
+    }
+
     BookedAppointmentDto bookAppointment(UUID studentId, BookAppointmentDto input) {
+        String mode = input.consultationMode() == null ? "" : input.consultationMode().strip().toUpperCase();
+        if (!java.util.Set.of("CHAT", "MEET", "OFFLINE").contains(mode)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "consultationMode must be CHAT, MEET, or OFFLINE");
+        }
+        String location = input.preferredLocation() == null ? null : input.preferredLocation().strip();
+        if ("OFFLINE".equals(mode) && (location == null || location.isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "preferredLocation is required for OFFLINE appointments");
+        }
         UUID advisorId = input.advisorId() != null ? input.advisorId() : reads.assignedAdvisor(studentId);
         if (advisorId == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -50,17 +69,19 @@ class AppointmentBookingHelper {
 
         String sessionId = UUID.randomUUID().toString();
         jdbc.update("""
-                INSERT INTO advising_sessions (id, student_id, advisor_id, session_type, scheduled_at, ended_at,
-                                               duration_minutes, status, agenda, summary, created_at, updated_at)
-                VALUES (?, ?, ?, 'SCHEDULED', ?, ?, 30, 'PENDING', ?, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                INSERT INTO advising_sessions (id, student_id, advisor_id, session_type, consultation_mode,
+                                               preferred_location, scheduled_at, ended_at, duration_minutes, status,
+                                               agenda, summary, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 30, 'PENDING', ?, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
                 """, sessionId, studentId.toString(), advisorId.toString(),
+                "OFFLINE".equals(mode) ? "SCHEDULED" : "VIRTUAL", mode, location,
                 Timestamp.valueOf(start), Timestamp.valueOf(end), input.reason().strip());
         if (input.advisingRequestId() != null) {
             linkAdvisingRequest(sessionId, studentId, input.advisingRequestId());
         }
 
-        notifyUser(advisorId.toString(), "New Appointment Request",
-                "A student booked a 30-minute appointment.");
+        notifyAppointmentUser(advisorId.toString(), "New Appointment Request",
+                "A student booked a 30-minute appointment.", UUID.fromString(sessionId));
         return reads.appointment(UUID.fromString(sessionId));
     }
 
@@ -102,16 +123,37 @@ class AppointmentBookingHelper {
         String notifyRecipient = current.studentId().equals(actorId.toString())
                 ? current.advisorId()
                 : current.studentId();
-        notifyUser(notifyRecipient, "Appointment Rescheduled",
-                "An appointment was rescheduled to " + newStart);
+        notifyAppointmentUser(notifyRecipient, "Appointment Rescheduled",
+                "An appointment was rescheduled to " + newStart, appointmentId);
         return reads.appointment(appointmentId);
     }
 
     void notifyUser(String recipientUserId, String title, String message) {
+        notifyAppointmentUser(recipientUserId, title, message, null);
+    }
+
+    void notifyAppointmentUser(String recipientUserId, String title, String message, UUID appointmentId) {
+        boolean advisor = !jdbc.queryForList("SELECT 1 FROM advisors WHERE user_id=?", recipientUserId).isEmpty();
+        String actionUrl = appointmentId == null ? null : frontendUrl + (advisor
+                ? "/advisor/advising-requests?appointment=" : "/student/appointments?appointment=") + appointmentId;
         jdbc.update("""
-                INSERT INTO notifications (id, recipient_user_id, notification_type, title, message, is_read)
-                VALUES (?, ?, 'INFO', ?, ?, FALSE)
-                """, UUID.randomUUID().toString(), recipientUserId, title, message);
+                INSERT INTO notifications (id, recipient_user_id, notification_type, title, message, action_url, is_read)
+                VALUES (?, ?, 'APPOINTMENT', ?, ?, ?, FALSE)
+                """, UUID.randomUUID().toString(), recipientUserId, title, message, actionUrl);
+        if (publisher != null) {
+            var event = java.util.Map.of("type", "APPOINTMENT", "title", title, "message", message,
+                    "actionUrl", actionUrl == null ? "" : actionUrl);
+            if (advisor) publisher.notifyAdvisor(recipientUserId, event);
+            else publisher.notifyStudent(recipientUserId, event);
+        }
+        if (mailer != null) {
+            String email = jdbc.queryForList("SELECT email FROM users WHERE id=?", String.class, recipientUserId)
+                    .stream().findFirst().orElse(null);
+            String link = actionUrl == null ? frontendUrl : actionUrl;
+            mailer.sendHtmlEmail(email, "[FAAPS] " + title,
+                    "<div style=\"font-family:Arial,sans-serif\"><h2>Academic advising</h2><p>" + message
+                            + "</p><p><a href=\"" + link + "\">Open appointment</a></p></div>");
+        }
     }
 
     LocalDateTime parseRangeBoundary(String value, boolean endOfDay) {

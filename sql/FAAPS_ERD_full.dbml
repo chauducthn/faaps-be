@@ -517,6 +517,13 @@ Table advising_sessions {
   advisor_id uuid [not null, ref: > advisors.user_id]
   advising_request_id uuid [note: 'Optional: appointment created from a request']
   session_type varchar(20) [default: 'SCHEDULED', note: 'SCHEDULED, WALK_IN, VIRTUAL']
+  consultation_mode varchar(10) [note: 'CHAT, MEET, OFFLINE']
+  preferred_location varchar(255)
+  confirmed_at timestamp
+  reminder_sent_at timestamp
+  report_submitted_at timestamp
+  google_event_id varchar(255)
+  meeting_link_source varchar(10) [note: 'GOOGLE, MANUAL']
   scheduled_at timestamp
   started_at timestamp
   ended_at timestamp
@@ -532,6 +539,63 @@ Table advising_sessions {
     (student_id, scheduled_at)
     (advisor_id, scheduled_at)
   }
+}
+
+Table appointment_messages {
+  id uuid [pk]
+  session_id uuid [not null, ref: > advising_sessions.id]
+  sender_user_id uuid
+  sender_role varchar(10) [not null, note: 'STUDENT, ADVISOR, AI']
+  invoked_by_user_id uuid
+  content text [not null]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  indexes { (session_id, created_at) }
+}
+
+Table appointment_reports {
+  id uuid [pk]
+  session_id uuid [not null, unique, ref: > advising_sessions.id]
+  summary text [not null]
+  outcome text
+  internal_note text
+  created_by uuid [not null]
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment_report_revisions {
+  id uuid [pk]
+  report_id uuid [not null, ref: > appointment_reports.id]
+  summary text
+  outcome text
+  internal_note text
+  action_items_json json
+  edited_by uuid [not null]
+  edited_at timestamp [default: `CURRENT_TIMESTAMP`]
+}
+
+Table appointment_ratings {
+  id uuid [pk]
+  session_id uuid [not null, ref: > advising_sessions.id]
+  rater_user_id uuid [not null]
+  rater_role varchar(10) [not null]
+  ratee_user_id uuid [not null]
+  overall int [not null]
+  criterion_1 int [not null]
+  criterion_2 int [not null]
+  criterion_3 int [not null]
+  comment text
+  created_at timestamp [default: `CURRENT_TIMESTAMP`]
+  indexes { (session_id, rater_role) [unique] }
+}
+
+Table google_calendar_credentials {
+  advisor_id uuid [pk, ref: > advisors.user_id]
+  google_email varchar(255) [not null]
+  refresh_token_enc text [not null]
+  scope varchar(500)
+  connected_at timestamp [default: `CURRENT_TIMESTAMP`]
+  updated_at timestamp [default: `CURRENT_TIMESTAMP`]
 }
 
 Table advising_notes {

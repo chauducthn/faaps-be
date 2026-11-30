@@ -1,5 +1,10 @@
 # FAAPS MySQL scripts
 
+For the advising appointment v2 lifecycle on an existing database, apply
+`2026-11-30_advising_appointments_v2.sql` before deploying the matching backend.
+It adds appointment modes and feedback/chat/calendar tables; it is safe to run again.
+The Google Calendar integration additionally needs `FAAPS_TOKEN_ENC_KEY` configured.
+
 For a new local MySQL 8.4 database, run `faaps_schema_mysql84.sql` once. It creates the `faaps` database, the core tables including `advisor_work_schedules`, the two Admin AI report tables, and the three roles. It does not create an Admin password.
 
 A local install is created by the Docker Compose stack, which runs the schema, `faaps_local_seed.sql`, `03-local-admin-and-defaults.sql` and `2026-11-28_seed_default_course_categories.sql` in order. That seed is deliberately clean: it creates the roles, the Admin account, the majors, the semesters, the curriculum versions, the eight course categories and the default academic rules, but **no sample courses, no demo advisors and no demo students**. The Admin imports the real course catalogue from FLM through Admin > Courses > Import, and creates the accounts through the app.
