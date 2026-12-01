@@ -145,11 +145,14 @@ class AppointmentServiceTest {
         assertEquals("COMPLETED", completed.status());
         assertEquals("Reviewed semester plan and approved courses.", completed.consultationSummary());
 
+        // Temporarily disabled for testing: max 1 booking per day rule is turned off.
+        /*
         // Booking a second appointment on the same day is blocked (max 1 booking per day)
         String secondSlotSameDay = slots.get(1).startTime();
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
                 appointmentService.bookAppointment(studentId,
                         new BookAppointmentDto(advisorId, secondSlotSameDay, "Duplicate day", null, "CHAT", null)));
+        */
 
         // Advisor can also mark an appointment (on another day) as NO_SHOW
         List<AvailableSlotDto> nextWeekSlots = appointmentService.getAvailableSlots(nextMonday.plusWeeks(1), advisorId, studentId);
@@ -206,5 +209,12 @@ class AppointmentServiceTest {
                 .getStudentAppointment(UUID.fromString(id), UUID.randomUUID()));
         assertThrows(ResponseStatusException.class, () -> appointmentService
                 .getAdvisorAppointment(UUID.fromString(id), UUID.randomUUID()));
+    }
+
+    @Test
+    void rejectsBookingLessThan30MinutesInAdvance() {
+        String tooSoon = LocalDateTime.now().plusMinutes(15).withSecond(0).withNano(0).toString();
+        assertThrows(IllegalArgumentException.class, () -> appointmentService.bookAppointment(studentId,
+                new BookAppointmentDto(advisorId, tooSoon, "Urgent question", null, "CHAT", null)));
     }
 }

@@ -1,6 +1,8 @@
 package vn.edu.fpt.faaps.notification.config;
 
 import java.security.Principal;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
@@ -27,7 +29,14 @@ public class AdminNotificationWebSocketConfig implements WebSocketMessageBrokerC
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        registry.addEndpoint("/ws").setAllowedOriginPatterns(frontendUrl);
+        Set<String> origins = new LinkedHashSet<>();
+        origins.add("http://localhost:*");
+        origins.add("http://127.0.0.1:*");
+        origins.add("http://56.10.8.193");
+        if (frontendUrl != null && !frontendUrl.isBlank()) {
+            origins.add(frontendUrl.strip().replaceAll("/+$", ""));
+        }
+        registry.addEndpoint("/ws").setAllowedOriginPatterns(origins.toArray(String[]::new));
     }
 
     @Override

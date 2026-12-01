@@ -64,12 +64,13 @@ public class AppointmentLifecycleScheduler {
     }
 
     private void expirePending() {
-        List<String> ids = jdbc.query("SELECT id FROM advising_sessions WHERE status='PENDING' AND scheduled_at<=NOW()",
+        List<String> ids = jdbc.query(
+                "SELECT id FROM advising_sessions WHERE status='PENDING' AND COALESCE(ended_at, scheduled_at)<=NOW()",
                 (rs, row) -> rs.getString(1));
         for (String id : ids) {
             int claimed = jdbc.update("""
                     UPDATE advising_sessions SET status='EXPIRED',updated_at=CURRENT_TIMESTAMP
-                    WHERE id=? AND status='PENDING' AND scheduled_at<=NOW()
+                    WHERE id=? AND status='PENDING' AND COALESCE(ended_at, scheduled_at)<=NOW()
                     """, id);
             if (claimed == 1) {
                 Session session = session(id);

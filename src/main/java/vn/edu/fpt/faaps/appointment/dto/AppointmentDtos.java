@@ -72,8 +72,13 @@ public class AppointmentDtos {
 
     public record RescheduleAppointmentDto(
             @NotBlank String startTime,
+            String endTime,
             String reason
-    ) {}
+    ) {
+        public RescheduleAppointmentDto(String startTime, String reason) {
+            this(startTime, null, reason);
+        }
+    }
 
     public record CancelAppointmentDto(
             String reason
