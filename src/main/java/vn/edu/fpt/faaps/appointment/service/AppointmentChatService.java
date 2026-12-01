@@ -18,17 +18,30 @@ public class AppointmentChatService {
     private final JdbcTemplate jdbc;
     private final AdminNotificationPublisher sockets;
     private final ApplicationEventPublisher events;
+    private final AppointmentChatPresenceStore presence;
 
     @Autowired
     public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets,
-            ApplicationEventPublisher events) {
+            ApplicationEventPublisher events, AppointmentChatPresenceStore presence) {
         this.jdbc = jdbc;
         this.sockets = sockets;
         this.events = events;
+        this.presence = presence;
+    }
+
+    public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets,
+            ApplicationEventPublisher events) {
+        this(jdbc, sockets, events, new AppointmentChatPresenceStore());
     }
 
     public AppointmentChatService(JdbcTemplate jdbc, AdminNotificationPublisher sockets) {
-        this(jdbc, sockets, event -> {});
+        this(jdbc, sockets, event -> {}, new AppointmentChatPresenceStore());
+    }
+
+    public Map<String, Object> status(UUID sessionId, UUID actor, String role) {
+        Session session = participant(sessionId, actor, role);
+        requireChat(session);
+        return presence.snapshotFor(sessionId, role);
     }
 
     public List<Message> messages(UUID sessionId, UUID actor, String role) {
@@ -58,6 +71,7 @@ public class AppointmentChatService {
                 actor.toString());
         String senderName = senderRows.isEmpty() ? null : senderRows.get(0)[0];
         String senderAvatarUrl = senderRows.isEmpty() ? null : senderRows.get(0)[1];
+        presence.setTyping(sessionId, role, senderName, senderAvatarUrl, typing);
         Map<String, Object> event = new java.util.LinkedHashMap<>();
         event.put("type", "typing");
         event.put("appointmentId", sessionId.toString());
@@ -107,11 +121,15 @@ public class AppointmentChatService {
                 rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),
                 rs.getTimestamp("created_at").toInstant().toString()), id);
         Map<String, Object> event = Map.of("type", "message", "appointmentId", sessionId.toString(), "message", message);
+        presence.setTyping(sessionId, role, null, null, false);
         String counterpart = actor.toString().equals(session.studentId()) ? session.advisorId() : session.studentId();
         sockets.notifyAppointment(actor.toString(), event);
         sockets.notifyAppointment(counterpart, event);
-        if (invokesAi) events.publishEvent(new AppointmentChatAiService.Requested(
-                sessionId, UUID.fromString(session.studentId()), actor, content.strip()));
+        if (invokesAi) {
+            presence.markAiTyping(sessionId, "pending");
+            events.publishEvent(new AppointmentChatAiService.Requested(
+                    sessionId, UUID.fromString(session.studentId()), actor, content.strip()));
+        }
         return message;
     }
 

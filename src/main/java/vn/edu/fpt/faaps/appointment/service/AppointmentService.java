@@ -19,6 +19,7 @@ import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.AvailabilitySlotDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.AvailableSlotDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookedAppointmentDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BulkDeleteHistoryResultDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.CancelAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.ConfigureAvailabilityDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.RescheduleAppointmentDto;
@@ -35,6 +36,7 @@ public class AppointmentService {
     private final AppointmentAvailabilityHelper availability;
     private final AppointmentBookingHelper booking;
     private final AppointmentStatusHelper statusHelper;
+    private final AppointmentHistoryHelper historyHelper;
     private final GoogleMeetProvisioner meetProvisioner;
 
     public AppointmentService(JdbcTemplate jdbc) {
@@ -53,6 +55,7 @@ public class AppointmentService {
         this.booking.setDelivery(publisher, mailer, frontendUrl);
         this.statusHelper = new AppointmentStatusHelper(jdbc, this.reads, this.booking);
         this.statusHelper.setMeetProvisioner(meetProvisioner);
+        this.historyHelper = new AppointmentHistoryHelper(jdbc);
     }
 
     public List<AdvisorOptionDto> listAdvisorsForStudent(UUID studentId) {
@@ -185,5 +188,15 @@ public class AppointmentService {
 
     public BookedAppointmentDto getBookedAppointment(UUID appointmentId) {
         return reads.appointment(appointmentId);
+    }
+
+    @Transactional
+    public BulkDeleteHistoryResultDto hideStudentHistoryAppointments(UUID studentId, List<UUID> ids) {
+        return historyHelper.hideStudentHistory(studentId, ids);
+    }
+
+    @Transactional
+    public BulkDeleteHistoryResultDto hideAdvisorAppointments(UUID advisorId, List<UUID> ids) {
+        return historyHelper.hideAdvisorAppointments(advisorId, ids);
     }
 }

@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.AdvisorAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookedAppointmentDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BulkDeleteHistoryDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BulkDeleteHistoryResultDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.UpdateAppointmentStatusDto;
 import vn.edu.fpt.faaps.appointment.service.AdvisorProactiveAdvisingService;
 import vn.edu.fpt.faaps.appointment.service.AdvisorProactiveAdvisingService.EmailAdvisingRequest;
@@ -82,5 +84,12 @@ public class AdvisorAppointmentController {
             @RequestBody EmailAdvisingRequest body,
             @AuthenticationPrincipal AuthSession advisor) {
         return proactiveAdvising.sendEmailAdvising(advisor.id(), body);
+    }
+
+    @PostMapping("/bulk-delete")
+    public BulkDeleteHistoryResultDto bulkDeleteAppointments(
+            @AuthenticationPrincipal AuthSession advisor,
+            @Valid @RequestBody BulkDeleteHistoryDto body) {
+        return appointmentService.hideAdvisorAppointments(advisor.id(), body.ids());
     }
 }

@@ -84,6 +84,14 @@ public class AppointmentDtos {
             String reason
     ) {}
 
+    public record BulkDeleteHistoryDto(
+            @NotNull List<UUID> ids
+    ) {}
+
+    public record BulkDeleteHistoryResultDto(
+            int deletedCount
+    ) {}
+
     public record AdvisorAppointmentDto(
             String id,
             String studentId,

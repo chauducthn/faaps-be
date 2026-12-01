@@ -33,6 +33,12 @@ public class AppointmentChatController {
         return chat.send(id, user.id(), role, body.content());
     }
 
+    @GetMapping("/status")
+    public Map<String, Object> status(@PathVariable UUID id, @PathVariable String role,
+            @AuthenticationPrincipal AuthSession user) {
+        return chat.status(id, user.id(), role);
+    }
+
     @PostMapping("/typing")
     public void typing(@PathVariable UUID id, @PathVariable String role, @RequestBody(required = false) TypingInput body,
             @AuthenticationPrincipal AuthSession user) {

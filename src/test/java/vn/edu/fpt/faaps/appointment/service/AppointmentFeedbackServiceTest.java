@@ -77,7 +77,7 @@ class AppointmentFeedbackServiceTest {
         jdbc.update("INSERT INTO users VALUES (?, 'student@fpt.edu.vn')", studentId.toString());
         jdbc.update("""
                 INSERT INTO advising_sessions(id,student_id,advisor_id,status,ended_at)
-                VALUES (?,?,?,'AWAITING_REPORT',?)
+                VALUES (?,?,?,'COMPLETED',?)
                 """, sessionId.toString(), studentId.toString(), advisorId.toString(),
                 Timestamp.valueOf(LocalDateTime.now().minusHours(1)));
         service = new AppointmentFeedbackService(jdbc, new ObjectMapper(),
@@ -132,5 +132,30 @@ class AppointmentFeedbackServiceTest {
                 Timestamp.valueOf(LocalDateTime.now().minusDays(8)));
         assertThrows(ResponseStatusException.class, () ->
                 service.rate(oldSession, studentId, "STUDENT", new RatingInput(5, 5, 5, 5, "Late")));
+    }
+
+    @Test
+    void rejectsReportAndRatingBeforeSessionIsCompletedOrResolved() {
+        UUID awaitingSession = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO advising_sessions(id,student_id,advisor_id,status,ended_at)
+                VALUES (?,?,?,'AWAITING_REPORT',?)
+                """, awaitingSession.toString(), studentId.toString(), advisorId.toString(),
+                Timestamp.valueOf(LocalDateTime.now().minusHours(1)));
+
+        assertThrows(ResponseStatusException.class, () ->
+                service.saveReport(awaitingSession, advisorId, new ReportInput("Summary", "", "", List.of())));
+        assertThrows(ResponseStatusException.class, () ->
+                service.rate(awaitingSession, advisorId, "ADVISOR", new RatingInput(5, 5, 5, 5, "Good")));
+
+        UUID resolvedSession = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO advising_sessions(id,student_id,advisor_id,status,ended_at)
+                VALUES (?,?,?,'RESOLVED',?)
+                """, resolvedSession.toString(), studentId.toString(), advisorId.toString(),
+                Timestamp.valueOf(LocalDateTime.now().minusHours(1)));
+
+        assertDoesNotThrow(() ->
+                service.rate(resolvedSession, advisorId, "ADVISOR", new RatingInput(5, 5, 5, 5, "Great")));
     }
 }

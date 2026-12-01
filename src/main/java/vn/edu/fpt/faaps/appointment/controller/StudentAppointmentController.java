@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RestController;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.AdvisorOptionDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookAppointmentDto;
 import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BookedAppointmentDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BulkDeleteHistoryDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.BulkDeleteHistoryResultDto;
 import vn.edu.fpt.faaps.auth.model.AuthSession;
 
 @RestController
@@ -49,5 +51,12 @@ public class StudentAppointmentController {
     public BookedAppointmentDto getStudentAppointment(@PathVariable UUID id,
             @AuthenticationPrincipal AuthSession student) {
         return appointmentService.getStudentAppointment(id, student.id());
+    }
+
+    @PostMapping("/history/delete")
+    public BulkDeleteHistoryResultDto deleteHistoryAppointments(
+            @AuthenticationPrincipal AuthSession student,
+            @Valid @RequestBody BulkDeleteHistoryDto body) {
+        return appointmentService.hideStudentHistoryAppointments(student.id(), body.ids());
     }
 }
