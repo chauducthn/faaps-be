@@ -36,13 +36,38 @@ public class AppointmentChatService {
         requireChat(session);
         return jdbc.query("""
                 SELECT m.id,m.session_id,m.sender_user_id,m.sender_role,m.invoked_by_user_id,m.content,m.created_at,
-                       u.full_name AS sender_name
+                       u.full_name AS sender_name, u.avatar_url AS sender_avatar_url
                 FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
                 WHERE m.session_id=? ORDER BY m.created_at DESC LIMIT 100
                 """, (rs, row) -> new Message(rs.getString("id"), rs.getString("session_id"),
                 rs.getString("sender_user_id"), rs.getString("sender_role"), rs.getString("sender_name"),
-                rs.getString("invoked_by_user_id"), rs.getString("content"), rs.getTimestamp("created_at").toString()),
+                rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),
+                rs.getTimestamp("created_at").toInstant().toString()),
                 sessionId.toString()).stream().sorted(java.util.Comparator.comparing(Message::createdAt)).toList();
+    }
+
+    public void notifyTyping(UUID sessionId, UUID actor, String role, boolean typing) {
+        Session session = participant(sessionId, actor, role);
+        requireChat(session);
+        if (!List.of("ACCEPTED", "AWAITING_REPORT").contains(session.status())) {
+            return;
+        }
+        List<String[]> senderRows = jdbc.query(
+                "SELECT full_name, avatar_url FROM users WHERE id=?",
+                (rs, row) -> new String[] { rs.getString("full_name"), rs.getString("avatar_url") },
+                actor.toString());
+        String senderName = senderRows.isEmpty() ? null : senderRows.get(0)[0];
+        String senderAvatarUrl = senderRows.isEmpty() ? null : senderRows.get(0)[1];
+        Map<String, Object> event = new java.util.LinkedHashMap<>();
+        event.put("type", "typing");
+        event.put("appointmentId", sessionId.toString());
+        event.put("senderUserId", actor.toString());
+        event.put("senderRole", role.toUpperCase());
+        event.put("senderName", senderName);
+        event.put("senderAvatarUrl", senderAvatarUrl);
+        event.put("typing", typing);
+        String counterpart = actor.toString().equals(session.studentId()) ? session.advisorId() : session.studentId();
+        sockets.notifyAppointment(counterpart, event);
     }
 
     @Transactional
@@ -74,11 +99,13 @@ public class AppointmentChatService {
                 """, id, sessionId.toString(), actor.toString(), role.toUpperCase(), content.strip());
         Message message = jdbc.queryForObject("""
                 SELECT m.id,m.session_id,m.sender_user_id,m.sender_role,m.invoked_by_user_id,m.content,m.created_at,
-                       u.full_name AS sender_name FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
+                       u.full_name AS sender_name, u.avatar_url AS sender_avatar_url
+                FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
                 WHERE m.id=?
                 """, (rs, row) -> new Message(rs.getString("id"), rs.getString("session_id"),
                 rs.getString("sender_user_id"), rs.getString("sender_role"), rs.getString("sender_name"),
-                rs.getString("invoked_by_user_id"), rs.getString("content"), rs.getTimestamp("created_at").toString()), id);
+                rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),
+                rs.getTimestamp("created_at").toInstant().toString()), id);
         Map<String, Object> event = Map.of("type", "message", "appointmentId", sessionId.toString(), "message", message);
         String counterpart = actor.toString().equals(session.studentId()) ? session.advisorId() : session.studentId();
         sockets.notifyAppointment(actor.toString(), event);
@@ -113,5 +140,5 @@ public class AppointmentChatService {
 
     private record Session(String id, String studentId, String advisorId, String status, String mode) {}
     public record Message(String id, String appointmentId, String senderUserId, String senderRole,
-            String senderName, String invokedByUserId, String content, String createdAt) {}
+            String senderName, String senderAvatarUrl, String invokedByUserId, String content, String createdAt) {}
 }

@@ -28,7 +28,7 @@ class AppointmentChatServiceTest {
     void setUp() {
         jdbc = new JdbcTemplate(new DriverManagerDataSource(
                 "jdbc:h2:mem:appt-chat-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", ""));
-        jdbc.execute("CREATE TABLE users(id VARCHAR(36) PRIMARY KEY, full_name VARCHAR(255))");
+        jdbc.execute("CREATE TABLE users(id VARCHAR(36) PRIMARY KEY, full_name VARCHAR(255), avatar_url VARCHAR(500))");
         jdbc.execute("""
                 CREATE TABLE advising_sessions(
                   id VARCHAR(36) PRIMARY KEY, student_id VARCHAR(36), advisor_id VARCHAR(36),
@@ -42,8 +42,8 @@ class AppointmentChatServiceTest {
                   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """);
-        jdbc.update("INSERT INTO users VALUES (?, 'Student A')", studentId.toString());
-        jdbc.update("INSERT INTO users VALUES (?, 'Advisor B')", advisorId.toString());
+        jdbc.update("INSERT INTO users VALUES (?, 'Student A', 'https://cdn.example/s.png')", studentId.toString());
+        jdbc.update("INSERT INTO users VALUES (?, 'Advisor B', 'https://cdn.example/a.png')", advisorId.toString());
         jdbc.update("INSERT INTO advising_sessions VALUES (?,?,?,'ACCEPTED','CHAT')",
                 sessionId.toString(), studentId.toString(), advisorId.toString());
         sockets = mock(AdminNotificationPublisher.class);
@@ -74,5 +74,17 @@ class AppointmentChatServiceTest {
         ResponseStatusException readOnly = assertThrows(ResponseStatusException.class, () ->
                 service.send(sessionId, studentId, "STUDENT", "Still here?"));
         assertEquals(HttpStatus.CONFLICT, readOnly.getStatusCode());
+    }
+
+    @Test
+    void notifiesCounterpartOnTyping() {
+        service.notifyTyping(sessionId, studentId, "STUDENT", true);
+        verify(sockets).notifyAppointment(eq(advisorId.toString()), argThat(payload -> {
+            if (!(payload instanceof java.util.Map<?, ?> map)) return false;
+            return "typing".equals(map.get("type"))
+                    && Boolean.TRUE.equals(map.get("typing"))
+                    && "Student A".equals(map.get("senderName"))
+                    && "https://cdn.example/s.png".equals(map.get("senderAvatarUrl"));
+        }));
     }
 }

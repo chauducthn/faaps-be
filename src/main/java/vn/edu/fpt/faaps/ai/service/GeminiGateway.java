@@ -122,6 +122,103 @@ public class GeminiGateway {
                 : geminiEnvKey != null && !geminiEnvKey.isBlank();
     }
 
+    /**
+     * Like {@link #generate(Request)}, streaming answer text chunks to {@code onDelta} as the model produces them.
+     * Supports both Google Gemini (:streamGenerateContent?alt=sse) and OpenRouter (SSE stream).
+     */
+    public Reply generateStream(Request req, java.util.function.Consumer<String> onDelta) {
+        if (onDelta == null) {
+            return generate(req);
+        }
+        String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
+        if ("OPENROUTER".equals(provider)) {
+            return openRouterWithTools(req, List.of(), (n, a) -> Map.of(), onDelta);
+        }
+        String model = resolveGeminiModel(req.model());
+        Reply reply = callGeminiStream(req, model, onDelta);
+        if (!reply.fallback()) {
+            return reply;
+        }
+        if (reply.rateLimited() || reply.httpStatus() == 404) {
+            return recover(reply, model, true, m -> callGeminiStream(req, m, onDelta));
+        }
+        return reply;
+    }
+
+    private Reply callGeminiStream(Request req, String model, java.util.function.Consumer<String> onDelta) {
+        String apiKey = firstNonBlank(req.apiKeyOverride(), geminiEnvKey);
+        if (apiKey == null) {
+            return Reply.unavailable("Google AI Studio API key is not configured.");
+        }
+        try {
+            List<Map<String, Object>> contents = new ArrayList<>();
+            for (Turn t : req.history()) {
+                contents.add(Map.of("role", "assistant".equals(t.role()) ? "model" : "user",
+                        "parts", List.of(Map.of("text", t.content()))));
+            }
+            contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", req.question()))));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (req.systemPrompt() != null && !req.systemPrompt().isBlank()) {
+                payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", req.systemPrompt()))));
+            }
+            payload.put("contents", contents);
+            Map<String, Object> genCfg = new LinkedHashMap<>();
+            if (req.temperature() != null) genCfg.put("temperature", req.temperature());
+            if (req.maxTokens() != null && req.maxTokens() > 0) genCfg.put("maxOutputTokens", req.maxTokens());
+            Map<String, Object> thinking = geminiThinking(model, req.reasoning());
+            if (thinking != null) genCfg.put("thinkingConfig", thinking);
+            if (!genCfg.isEmpty()) payload.put("generationConfig", genCfg);
+            if (req.webSearch()) {
+                payload.put("tools", List.of(Map.of("google_search", Map.of())));
+            }
+
+            HttpRequest http = HttpRequest.newBuilder(URI.create(geminiBaseUrl + model + ":streamGenerateContent?alt=sse"))
+                    .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
+                    .header("Content-Type", "application/json").header("x-goog-api-key", apiKey)
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
+            HttpResponse<java.util.stream.Stream<String>> response = client.send(http, HttpResponse.BodyHandlers.ofLines());
+            if (response.statusCode() != 200) {
+                String body = response.body().collect(java.util.stream.Collectors.joining("\n"));
+                return Reply.failed("Google AI Studio HTTP " + response.statusCode() + ": "
+                        + statusHint(response.statusCode(), model) + describeGeminiError(body), response.statusCode());
+            }
+            StringBuilder answer = new StringBuilder();
+            int promptTokens = 0;
+            int completionTokens = 0;
+            WebSources sources = WebSources.NONE;
+            try (java.util.stream.Stream<String> lines = response.body()) {
+                for (String raw : (Iterable<String>) lines::iterator) {
+                    if (!raw.startsWith("data:")) continue;
+                    String data = raw.substring(5).strip();
+                    if (data.isEmpty() || "[DONE]".equals(data)) continue;
+                    JsonNode root = json.readTree(data);
+                    for (JsonNode part : root.path("candidates").path(0).path("content").path("parts")) {
+                        if (part.path("thought").asBoolean(false)) continue;
+                        if (part.path("text").isTextual()) {
+                            String piece = part.path("text").asText();
+                            if (!piece.isEmpty()) {
+                                answer.append(piece);
+                                onDelta.accept(piece);
+                            }
+                        }
+                    }
+                    JsonNode usage = root.path("usageMetadata");
+                    if (usage.has("promptTokenCount")) promptTokens = usage.path("promptTokenCount").asInt(promptTokens);
+                    if (usage.has("candidatesTokenCount")) completionTokens = usage.path("candidatesTokenCount").asInt(completionTokens);
+                    WebSources foundSources = webSources(root.path("candidates").path(0).path("groundingMetadata"));
+                    if (!foundSources.pages().isEmpty() || !foundSources.queries().isEmpty()) sources = foundSources;
+                }
+            }
+            if (answer.isEmpty()) {
+                return Reply.unavailable("Empty response from Google AI Studio.");
+            }
+            return new Reply(answer.toString(), false, promptTokens, completionTokens, null, 0, sources);
+        } catch (Exception ex) {
+            log.warn("Gemini stream call failed for model {}: {}", model, ex.toString());
+            return Reply.unavailable("Google AI Studio error: " + ex.getMessage());
+        }
+    }
+
     private Reply callGemini(Request req, String model) {
         String apiKey = firstNonBlank(req.apiKeyOverride(), geminiEnvKey);
         if (apiKey == null) {
@@ -566,7 +663,7 @@ public class GeminiGateway {
                 if (req.temperature() != null) payload.put("temperature", req.temperature());
                 if (req.maxTokens() != null && req.maxTokens() > 0) payload.put("max_tokens", req.maxTokens());
                 if (openRouterReasoning(req.reasoning()) != null) payload.put("reasoning", openRouterReasoning(req.reasoning()));
-                if (round < MAX_TOOL_ROUNDS) {
+                if (round < MAX_TOOL_ROUNDS && !functions.isEmpty()) {
                     payload.put("tools", functions);
                 }
                 if (onDelta != null) {

@@ -55,6 +55,7 @@ class AppointmentLifecycleSchedulerTest {
     void sendsReminderOnceExpiresPastPendingAndOpensFeedbackWindow() {
         String upcomingId = UUID.randomUUID().toString();
         String pendingId = UUID.randomUUID().toString();
+        String activePendingId = UUID.randomUUID().toString();
         String endedId = UUID.randomUUID().toString();
         Instant now = Instant.now();
 
@@ -67,7 +68,12 @@ class AppointmentLifecycleSchedulerTest {
                 INSERT INTO advising_sessions(id,student_id,advisor_id,status,consultation_mode,scheduled_at,ended_at)
                 VALUES (?,?,?,'PENDING','CHAT',?,?)
                 """, pendingId, studentId, advisorId,
-                Timestamp.from(now.minus(5, ChronoUnit.MINUTES)), Timestamp.from(now.plus(25, ChronoUnit.MINUTES)));
+                Timestamp.from(now.minus(35, ChronoUnit.MINUTES)), Timestamp.from(now.minus(5, ChronoUnit.MINUTES)));
+        jdbc.update("""
+                INSERT INTO advising_sessions(id,student_id,advisor_id,status,consultation_mode,scheduled_at,ended_at)
+                VALUES (?,?,?,'PENDING','CHAT',?,?)
+                """, activePendingId, studentId, advisorId,
+                Timestamp.from(now.minus(10, ChronoUnit.MINUTES)), Timestamp.from(now.plus(20, ChronoUnit.MINUTES)));
         jdbc.update("""
                 INSERT INTO advising_sessions(id,student_id,advisor_id,status,consultation_mode,scheduled_at,ended_at)
                 VALUES (?,?,?,'ACCEPTED','OFFLINE',?,?)
@@ -80,6 +86,7 @@ class AppointmentLifecycleSchedulerTest {
 
         assertNotNull(jdbc.queryForObject("SELECT reminder_sent_at FROM advising_sessions WHERE id=?", Timestamp.class, upcomingId));
         assertEquals("EXPIRED", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, pendingId));
+        assertEquals("PENDING", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, activePendingId));
         assertEquals("AWAITING_REPORT", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, endedId));
 
         // Reminder (2) + Expired (1) + Awaiting report (2) = 5 emails total across both runs.

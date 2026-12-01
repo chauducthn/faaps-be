@@ -102,7 +102,7 @@ class AppointmentAvailabilityHelper {
         }, advisorId.toString(), Timestamp.valueOf(dayStart), Timestamp.valueOf(dayEnd));
 
         List<AvailableSlotDto> availableSlots = new ArrayList<>();
-        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime minBookableStart = LocalDateTime.now().plusMinutes(30);
 
         for (Map<String, Object> window : windows) {
             LocalTime windowStart = ((Time) window.get("start_time")).toLocalTime();
@@ -111,7 +111,7 @@ class AppointmentAvailabilityHelper {
             while (!current.plusMinutes(30).isAfter(windowEnd)) {
                 LocalDateTime slotStart = LocalDateTime.of(date, current);
                 LocalDateTime slotEnd = slotStart.plusMinutes(30);
-                if (slotStart.isAfter(now)) {
+                if (!slotStart.isBefore(minBookableStart)) {
                     boolean collides = existingSessions.stream()
                             .anyMatch(b -> slotStart.isBefore(b.end()) && slotEnd.isAfter(b.start()));
                     if (!collides) {

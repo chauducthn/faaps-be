@@ -33,5 +33,12 @@ public class AppointmentChatController {
         return chat.send(id, user.id(), role, body.content());
     }
 
+    @PostMapping("/typing")
+    public void typing(@PathVariable UUID id, @PathVariable String role, @RequestBody(required = false) TypingInput body,
+            @AuthenticationPrincipal AuthSession user) {
+        chat.notifyTyping(id, user.id(), role, body != null && body.typing());
+    }
+
     public record MessageInput(String content) {}
+    public record TypingInput(boolean typing) {}
 }

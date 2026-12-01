@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -18,11 +19,21 @@ public class AppointmentChatAiService {
     private final JdbcTemplate jdbc;
     private final GeminiGateway gemini;
     private final AdminNotificationPublisher sockets;
+    private final AiSecretStore secrets;
+    private final StudentAiChatSupport chatSupport;
 
-    public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini, AdminNotificationPublisher sockets) {
+    @Autowired
+    public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini,
+            AdminNotificationPublisher sockets, AiSecretStore secrets) {
         this.jdbc = jdbc;
         this.gemini = gemini;
         this.sockets = sockets;
+        this.secrets = secrets;
+        this.chatSupport = new StudentAiChatSupport(jdbc);
+    }
+
+    public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini, AdminNotificationPublisher sockets) {
+        this(jdbc, gemini, sockets, new AiSecretStore(jdbc));
     }
 
     public record Requested(UUID sessionId, UUID studentId, UUID invokedByUserId, String question) {}
@@ -36,8 +47,25 @@ public class AppointmentChatAiService {
         if (participants.isEmpty() || !"CHAT".equals(participants.get(0)[3])
                 || !List.of("ACCEPTED", "AWAITING_REPORT").contains(participants.get(0)[2])) return;
         String[] users = participants.get(0);
-        publish(users, Map.of("type", "ai_typing", "appointmentId", sessionId));
+        String id = UUID.randomUUID().toString();
+        publish(users, Map.of("type", "ai_typing", "appointmentId", sessionId, "messageId", id));
         String answer = "AI hiện không khả dụng. Vui lòng thử lại sau.";
+        java.util.concurrent.atomic.AtomicBoolean streamedAny = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.function.Consumer<String> onDelta = delta -> {
+            if (delta == null) {
+                if (streamedAny.getAndSet(false)) {
+                    publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
+                }
+                return;
+            }
+            if (delta.isEmpty()) return;
+            streamedAny.set(true);
+            publish(users, Map.of(
+                    "type", "ai_delta",
+                    "appointmentId", sessionId,
+                    "messageId", id,
+                    "delta", delta));
+        };
         try {
             String context = new AiAcademicContextBuilder(jdbc).buildStudentContext(request.studentId(), null, request.question());
             List<GeminiGateway.Turn> history = jdbc.query("""
@@ -47,17 +75,44 @@ public class AppointmentChatAiService {
                     ) recent ORDER BY created_at,id
                     """, (rs, row) -> new GeminiGateway.Turn(
                     "AI".equals(rs.getString(1)) ? "assistant" : "user", rs.getString(2)), sessionId);
-            GeminiGateway.Reply reply = gemini.generate(new GeminiGateway.Request(
-                    "GEMINI", "gemini-3-flash-preview", null,
-                    "You are an academic advising assistant in a shared chat. Answer the @AI request for both "
+            String systemPrompt = "You are an academic advising assistant in a shared chat. Answer the @AI request for both "
                     + "student and advisor. Use the student's real academic context. Be concise, state uncertainty, "
-                    + "and do not claim to make changes to records." + context,
-                    history, request.question(), 0.3, 1024, 45));
-            if (!reply.fallback() && reply.text() != null && !reply.text().isBlank()) answer = reply.text();
+                    + "and do not claim to make changes to records." + context;
+            List<StudentAiChatSupport.AiConfigModel> configs = chatSupport.getActiveChatConfigs();
+            GeminiGateway.Reply reply = GeminiGateway.Reply.unavailable();
+            if (configs.isEmpty()) {
+                reply = gemini.generateStream(new GeminiGateway.Request(
+                        "GEMINI", "gemini-3-flash-preview", null,
+                        systemPrompt, history, request.question(), 0.3, 1024, 45), onDelta);
+            } else {
+                for (StudentAiChatSupport.AiConfigModel cfg : configs) {
+                    if (streamedAny.getAndSet(false)) {
+                        publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
+                    }
+                    reply = gemini.generateStream(new GeminiGateway.Request(
+                            cfg.provider(), cfg.modelName(), secrets.findRawKey(cfg.id()),
+                            systemPrompt, history, request.question(),
+                            cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds()), onDelta);
+                    if (!reply.fallback()) {
+                        break;
+                    }
+                }
+            }
+            if (!reply.fallback() && reply.text() != null && !reply.text().isBlank()) {
+                answer = reply.text();
+            } else {
+                if (streamedAny.getAndSet(false)) {
+                    publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
+                }
+                log.warn("Appointment AI fallback for {}: status={} error={}",
+                        sessionId, reply.httpStatus(), reply.errorMessage());
+            }
         } catch (Exception ex) {
+            if (streamedAny.getAndSet(false)) {
+                publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
+            }
             log.warn("Appointment AI reply failed for {}: {}", sessionId, ex.getMessage());
         }
-        String id = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO appointment_messages(id,session_id,sender_user_id,sender_role,invoked_by_user_id,content)
                 VALUES(?,?,NULL,'AI',?,?)
@@ -68,9 +123,10 @@ public class AppointmentChatAiService {
         message.put("senderUserId", null);
         message.put("senderRole", "AI");
         message.put("senderName", "AI");
+        message.put("senderAvatarUrl", null);
         message.put("invokedByUserId", request.invokedByUserId().toString());
         message.put("content", answer);
-        message.put("createdAt", java.time.LocalDateTime.now().toString());
+        message.put("createdAt", java.time.Instant.now().toString());
         publish(users, Map.of("type", "message", "appointmentId", sessionId, "message", message));
     }
 

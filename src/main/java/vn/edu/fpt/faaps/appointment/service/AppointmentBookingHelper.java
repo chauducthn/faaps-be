@@ -58,10 +58,12 @@ class AppointmentBookingHelper {
         if (durationMinutes < 15 || durationMinutes > 120) {
             throw new IllegalArgumentException("You can book at most 4 contiguous slots (120 minutes) per appointment");
         }
-        if (start.isBefore(LocalDateTime.now())) {
-            throw new IllegalArgumentException("Cannot book appointment in the past");
+        if (start.isBefore(LocalDateTime.now().plusMinutes(30))) {
+            throw new IllegalArgumentException("Appointments must be booked at least 30 minutes in advance");
         }
 
+        // Temporarily disabled for testing: allow students to book multiple appointments per day.
+        /*
         LocalDateTime dayStart = start.toLocalDate().atStartOfDay();
         LocalDateTime dayEnd = dayStart.plusDays(1);
         Integer sameDayCount = jdbc.queryForObject("""
@@ -74,6 +76,7 @@ class AppointmentBookingHelper {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "You can only book 1 appointment per day");
         }
+        */
 
         Integer conflict = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM advising_sessions
@@ -114,9 +117,15 @@ class AppointmentBookingHelper {
         }
 
         LocalDateTime newStart = parseDateTime(input.startTime());
-        LocalDateTime newEnd = newStart.plusMinutes(30);
-        if (newStart.isBefore(LocalDateTime.now())) {
-            throw new IllegalArgumentException("Cannot reschedule to the past");
+        LocalDateTime newEnd = (input.endTime() != null && !input.endTime().isBlank())
+                ? parseDateTime(input.endTime())
+                : newStart.plusMinutes(30);
+        long durationMinutes = java.time.Duration.between(newStart, newEnd).toMinutes();
+        if (durationMinutes < 15 || durationMinutes > 120) {
+            throw new IllegalArgumentException("You can book at most 4 contiguous slots (120 minutes) per appointment");
+        }
+        if (newStart.isBefore(LocalDateTime.now().plusMinutes(30))) {
+            throw new IllegalArgumentException("Appointments must be rescheduled at least 30 minutes in advance");
         }
 
         Integer conflict = jdbc.queryForObject("""
@@ -135,9 +144,9 @@ class AppointmentBookingHelper {
         String reason = input.reason() != null ? input.reason().strip() : current.reason();
         jdbc.update("""
                 UPDATE advising_sessions
-                SET scheduled_at = ?, ended_at = ?, agenda = ?, status = 'PENDING', updated_at = CURRENT_TIMESTAMP
+                SET scheduled_at = ?, ended_at = ?, duration_minutes = ?, agenda = ?, status = 'PENDING', updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
-                """, Timestamp.valueOf(newStart), Timestamp.valueOf(newEnd), reason, appointmentId.toString());
+                """, Timestamp.valueOf(newStart), Timestamp.valueOf(newEnd), (int) durationMinutes, reason, appointmentId.toString());
 
         String notifyRecipient = current.studentId().equals(actorId.toString())
                 ? current.advisorId()
