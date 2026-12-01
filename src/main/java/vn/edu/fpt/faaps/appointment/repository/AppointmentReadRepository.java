@@ -61,30 +61,50 @@ public class AppointmentReadRepository {
                            s.meeting_link, s.confirmed_at
                     FROM advising_sessions s JOIN users u ON u.id = s.student_id
                     LEFT JOIN students st ON st.user_id = s.student_id
-                    WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
+                    WHERE s.advisor_id = ? AND s.advisor_hidden_at IS NULL
+                      AND s.scheduled_at >= ? AND s.scheduled_at <= ?
                     ORDER BY s.scheduled_at ASC
                     """, this::mapAdvisor, advisorId.toString(), Timestamp.valueOf(from), Timestamp.valueOf(to));
         } catch (Exception ex) {
-            return jdbc.query("""
-                    SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
-                           NULL AS advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
-                           s.summary, NULL AS consultation_summary, s.created_at, NULL AS consultation_mode,
-                           s.location, s.meeting_link, NULL AS confirmed_at
-                    FROM advising_sessions s JOIN users u ON u.id = s.student_id
-                    LEFT JOIN students st ON st.user_id = s.student_id
-                    WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
-                    ORDER BY s.scheduled_at ASC
-                    """, this::mapAdvisor, advisorId.toString(), Timestamp.valueOf(from), Timestamp.valueOf(to));
+            try {
+                return jdbc.query("""
+                        SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
+                               s.advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
+                               s.summary, s.consultation_summary, s.created_at, s.consultation_mode, s.location,
+                               s.meeting_link, s.confirmed_at
+                        FROM advising_sessions s JOIN users u ON u.id = s.student_id
+                        LEFT JOIN students st ON st.user_id = s.student_id
+                        WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
+                        ORDER BY s.scheduled_at ASC
+                        """, this::mapAdvisor, advisorId.toString(), Timestamp.valueOf(from), Timestamp.valueOf(to));
+            } catch (Exception legacyEx) {
+                return jdbc.query("""
+                        SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
+                               NULL AS advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
+                               s.summary, NULL AS consultation_summary, s.created_at, NULL AS consultation_mode,
+                               s.location, s.meeting_link, NULL AS confirmed_at
+                        FROM advising_sessions s JOIN users u ON u.id = s.student_id
+                        LEFT JOIN students st ON st.user_id = s.student_id
+                        WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
+                        ORDER BY s.scheduled_at ASC
+                        """, this::mapAdvisor, advisorId.toString(), Timestamp.valueOf(from), Timestamp.valueOf(to));
+            }
         }
     }
 
     public List<BookedAppointmentDto> studentAppointments(UUID studentId) {
         try {
-            return jdbc.query(BOOKED_SELECT_WITH_CS + " WHERE s.student_id = ? ORDER BY s.scheduled_at DESC",
+            return jdbc.query(
+                    BOOKED_SELECT_WITH_CS + " WHERE s.student_id = ? AND s.student_hidden_at IS NULL ORDER BY s.scheduled_at DESC",
                     this::mapBooked, studentId.toString());
         } catch (Exception ex) {
-            return jdbc.query(BOOKED_SELECT_LEGACY + " WHERE s.student_id = ? ORDER BY s.scheduled_at DESC",
-                    this::mapBooked, studentId.toString());
+            try {
+                return jdbc.query(BOOKED_SELECT_WITH_CS + " WHERE s.student_id = ? ORDER BY s.scheduled_at DESC",
+                        this::mapBooked, studentId.toString());
+            } catch (Exception legacyEx) {
+                return jdbc.query(BOOKED_SELECT_LEGACY + " WHERE s.student_id = ? ORDER BY s.scheduled_at DESC",
+                        this::mapBooked, studentId.toString());
+            }
         }
     }
 

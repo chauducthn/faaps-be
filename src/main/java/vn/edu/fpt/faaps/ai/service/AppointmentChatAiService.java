@@ -11,6 +11,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import vn.edu.fpt.faaps.appointment.service.AppointmentChatPresenceStore;
 import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
 
 @Service
@@ -21,19 +22,22 @@ public class AppointmentChatAiService {
     private final AdminNotificationPublisher sockets;
     private final AiSecretStore secrets;
     private final StudentAiChatSupport chatSupport;
+    private final AppointmentChatPresenceStore presence;
 
     @Autowired
     public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini,
-            AdminNotificationPublisher sockets, AiSecretStore secrets) {
+            AdminNotificationPublisher sockets, AiSecretStore secrets,
+            AppointmentChatPresenceStore presence) {
         this.jdbc = jdbc;
         this.gemini = gemini;
         this.sockets = sockets;
         this.secrets = secrets;
+        this.presence = presence;
         this.chatSupport = new StudentAiChatSupport(jdbc);
     }
 
     public AppointmentChatAiService(JdbcTemplate jdbc, GeminiGateway gemini, AdminNotificationPublisher sockets) {
-        this(jdbc, gemini, sockets, new AiSecretStore(jdbc));
+        this(jdbc, gemini, sockets, new AiSecretStore(jdbc), new AppointmentChatPresenceStore());
     }
 
     public record Requested(UUID sessionId, UUID studentId, UUID invokedByUserId, String question) {}
@@ -48,18 +52,21 @@ public class AppointmentChatAiService {
                 || !List.of("ACCEPTED", "AWAITING_REPORT").contains(participants.get(0)[2])) return;
         String[] users = participants.get(0);
         String id = UUID.randomUUID().toString();
+        presence.markAiTyping(request.sessionId(), id);
         publish(users, Map.of("type", "ai_typing", "appointmentId", sessionId, "messageId", id));
         String answer = "AI hiện không khả dụng. Vui lòng thử lại sau.";
         java.util.concurrent.atomic.AtomicBoolean streamedAny = new java.util.concurrent.atomic.AtomicBoolean(false);
         java.util.function.Consumer<String> onDelta = delta -> {
             if (delta == null) {
                 if (streamedAny.getAndSet(false)) {
+                    presence.markAiTyping(request.sessionId(), id);
                     publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
                 }
                 return;
             }
             if (delta.isEmpty()) return;
             streamedAny.set(true);
+            presence.appendAiDelta(request.sessionId(), id, delta);
             publish(users, Map.of(
                     "type", "ai_delta",
                     "appointmentId", sessionId,
@@ -113,6 +120,7 @@ public class AppointmentChatAiService {
             }
             log.warn("Appointment AI reply failed for {}: {}", sessionId, ex.getMessage());
         }
+        presence.clearAi(request.sessionId());
         jdbc.update("""
                 INSERT INTO appointment_messages(id,session_id,sender_user_id,sender_role,invoked_by_user_id,content)
                 VALUES(?,?,NULL,'AI',?,?)

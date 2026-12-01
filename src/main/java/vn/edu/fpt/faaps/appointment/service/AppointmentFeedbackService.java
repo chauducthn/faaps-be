@@ -18,6 +18,8 @@ import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
 
 @Service
 public class AppointmentFeedbackService {
+    private static final List<String> FEEDBACK_READY_STATUSES = List.of("COMPLETED", "RESOLVED");
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final AdminNotificationPublisher notifications;
@@ -36,12 +38,9 @@ public class AppointmentFeedbackService {
     @Transactional
     public Map<String, Object> saveReport(UUID sessionId, UUID advisorId, ReportInput input) {
         Session session = ownedSession(sessionId, "advisor_id", advisorId);
-        if (!List.of("ACCEPTED", "AWAITING_REPORT", "COMPLETED").contains(session.status())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "The appointment is not ready for a report");
-        }
-        if ("ACCEPTED".equals(session.status()) && session.endedAt() != null
-                && session.endedAt().isAfter(LocalDateTime.now())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "The appointment has not ended yet");
+        if (!FEEDBACK_READY_STATUSES.contains(session.status())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Report is only available after the session is completed or resolved");
         }
         String reportId = jdbc.query("SELECT id FROM appointment_reports WHERE session_id=?",
                 (rs, row) -> rs.getString(1), sessionId.toString()).stream().findFirst().orElse(null);
@@ -92,9 +91,10 @@ public class AppointmentFeedbackService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only students and advisors can rate");
         }
         Session session = ownedSession(sessionId, "STUDENT".equals(normalizedRole) ? "student_id" : "advisor_id", raterId);
-        if (!List.of("AWAITING_REPORT", "COMPLETED").contains(session.status()) || session.endedAt() == null
+        if (!FEEDBACK_READY_STATUSES.contains(session.status()) || session.endedAt() == null
                 || LocalDateTime.now().isAfter(session.endedAt().plusDays(7))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "The rating period has closed");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Rating is only available within 7 days after the session is completed or resolved");
         }
         Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM appointment_ratings WHERE session_id=? AND rater_role=?",
                 Integer.class, sessionId.toString(), normalizedRole);
