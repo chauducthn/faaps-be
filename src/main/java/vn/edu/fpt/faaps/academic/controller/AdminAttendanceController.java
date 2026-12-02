@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -21,6 +22,8 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportHistoryItem;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportPreview;
+import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRecordItem;
+import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRecordPage;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRule;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.CourseAttendanceOverride;
 import vn.edu.fpt.faaps.common.dto.ApiError;
@@ -75,6 +78,21 @@ public class AdminAttendanceController {
     @GetMapping("/imports")
     public List<AttendanceImportHistoryItem> listImports() {
         return attendance.listImports();
+    }
+
+    @GetMapping("/records")
+    public AttendanceRecordPage listRecords(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String semester,
+            @RequestParam(required = false) String result,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "15") int size) {
+        return attendance.listRecords(search, semester, result, page, size);
+    }
+
+    @GetMapping("/records/student/{studentId}")
+    public List<AttendanceRecordItem> listStudentRecords(@PathVariable UUID studentId) {
+        return attendance.listStudentRecords(studentId);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

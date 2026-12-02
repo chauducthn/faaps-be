@@ -17,12 +17,14 @@ public class AdminAttendanceService {
 
     private final AttendanceConfigStore configStore;
     private final AttendanceImportProcessor importProcessor;
+    private final AttendanceRecordQuery recordQuery;
 
     public AdminAttendanceService(JdbcTemplate jdbc) {
         AttendanceSchemaInitializer schema = new AttendanceSchemaInitializer(jdbc);
         this.configStore = new AttendanceConfigStore(jdbc, schema);
         AttendanceDeltaUpdater deltaUpdater = new AttendanceDeltaUpdater(jdbc);
         this.importProcessor = new AttendanceImportProcessor(jdbc, schema, configStore, deltaUpdater);
+        this.recordQuery = new AttendanceRecordQuery(jdbc, schema);
     }
 
     public AttendanceRule getDefaultRule() {
@@ -60,6 +62,14 @@ public class AdminAttendanceService {
 
     public List<AttendanceImportHistoryItem> listImports() {
         return importProcessor.listImports();
+    }
+
+    public AttendanceRecordPage listRecords(String search, String semester, String result, int page, int size) {
+        return recordQuery.listRecords(search, semester, result, page, size);
+    }
+
+    public List<AttendanceRecordItem> listStudentRecords(UUID studentId) {
+        return recordQuery.listByStudent(studentId);
     }
 
     public static void validateRule(AttendanceRule rule) {
@@ -116,5 +126,15 @@ public class AdminAttendanceService {
     public record AttendanceChangeNotification(String studentId, String email, String studentCode,
             String courseCode, String semesterCode, int absentSessions, int totalSessions,
             BigDecimal oldAbsentRate, BigDecimal newAbsentRate, String result) {
+    }
+
+    public record AttendanceRecordItem(String id, String studentId, String studentCode, String studentName,
+            String studentEmail, String majorCode, String cohortVersion, String semesterCode,
+            String courseCode, String courseName, int totalSessions, int absentSessions,
+            BigDecimal absentRate, String result, String updatedAt) {
+    }
+
+    public record AttendanceRecordPage(List<AttendanceRecordItem> items, int page, int pageSize,
+            long totalItems, int totalPages, List<String> semesters) {
     }
 }
