@@ -42,6 +42,23 @@ public class AppointmentChatAiService {
 
     public record Requested(UUID sessionId, UUID studentId, UUID invokedByUserId, String question) {}
 
+    /** Each config gets one retry when the model answers with only a provider placeholder. */
+    private static final int ATTEMPTS_PER_CONFIG = 2;
+    private static final java.util.regex.Pattern PLACEHOLDER_REPLY =
+            java.util.regex.Pattern.compile("^\\[[a-z_ -]{1,40}\\]$", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Providers sometimes return a bare marker such as "[multimodal]" instead of answer text when the model
+     * emits a non-text part. Such a reply must never be shown or stored as the AI answer.
+     */
+    static boolean isPlaceholderReply(String text) {
+        return text == null || text.isBlank() || PLACEHOLDER_REPLY.matcher(text.strip()).matches();
+    }
+
+    private static boolean usable(GeminiGateway.Reply reply) {
+        return !reply.fallback() && !isPlaceholderReply(reply.text());
+    }
+
     @Async
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void answer(Requested request) {
@@ -81,31 +98,40 @@ public class AppointmentChatAiService {
                       WHERE session_id=? ORDER BY created_at DESC,id DESC LIMIT 20
                     ) recent ORDER BY created_at,id
                     """, (rs, row) -> new GeminiGateway.Turn(
-                    "AI".equals(rs.getString(1)) ? "assistant" : "user", rs.getString(2)), sessionId);
+                    "AI".equals(rs.getString(1)) ? "assistant" : "user", rs.getString(2)), sessionId)
+                    .stream().filter(t -> !("assistant".equals(t.role()) && isPlaceholderReply(t.content()))).toList();
             String systemPrompt = "You are an academic advising assistant in a shared chat. Answer the @AI request for both "
                     + "student and advisor. Use the student's real academic context. Be concise, state uncertainty, "
                     + "and do not claim to make changes to records." + context;
             List<StudentAiChatSupport.AiConfigModel> configs = chatSupport.getActiveChatConfigs();
             GeminiGateway.Reply reply = GeminiGateway.Reply.unavailable();
+            List<GeminiGateway.Request> attempts = new java.util.ArrayList<>();
             if (configs.isEmpty()) {
-                reply = gemini.generateStream(new GeminiGateway.Request(
+                attempts.add(new GeminiGateway.Request(
                         "GEMINI", "gemini-3-flash-preview", null,
-                        systemPrompt, history, request.question(), 0.3, 1024, 45), onDelta);
-            } else {
-                for (StudentAiChatSupport.AiConfigModel cfg : configs) {
+                        systemPrompt, history, request.question(), 0.3, 1024, 45));
+            }
+            for (StudentAiChatSupport.AiConfigModel cfg : configs) {
+                attempts.add(new GeminiGateway.Request(
+                        cfg.provider(), cfg.modelName(), secrets.findRawKey(cfg.id()),
+                        systemPrompt, history, request.question(),
+                        cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds()));
+            }
+            outer:
+            for (GeminiGateway.Request attempt : attempts) {
+                for (int i = 0; i < ATTEMPTS_PER_CONFIG; i++) {
                     if (streamedAny.getAndSet(false)) {
+                        presence.markAiTyping(request.sessionId(), id);
                         publish(users, Map.of("type", "ai_reset", "appointmentId", sessionId, "messageId", id));
                     }
-                    reply = gemini.generateStream(new GeminiGateway.Request(
-                            cfg.provider(), cfg.modelName(), secrets.findRawKey(cfg.id()),
-                            systemPrompt, history, request.question(),
-                            cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds()), onDelta);
-                    if (!reply.fallback()) {
-                        break;
-                    }
+                    reply = gemini.generateStream(attempt, onDelta);
+                    if (usable(reply)) break outer;
+                    // A hard failure (HTTP error, timeout) will not improve on an immediate retry; move on.
+                    if (reply.fallback()) break;
+                    log.warn("Appointment AI placeholder reply for {} from {}: {}", sessionId, attempt.model(), reply.text());
                 }
             }
-            if (!reply.fallback() && reply.text() != null && !reply.text().isBlank()) {
+            if (usable(reply)) {
                 answer = reply.text();
             } else {
                 if (streamedAny.getAndSet(false)) {

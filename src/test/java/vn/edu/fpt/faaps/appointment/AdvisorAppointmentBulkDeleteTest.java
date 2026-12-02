@@ -52,7 +52,8 @@ class AdvisorAppointmentBulkDeleteTest {
                     consultation_mode VARCHAR(10),
                     location VARCHAR(255),
                     meeting_link VARCHAR(500),
-                    confirmed_at TIMESTAMP
+                    confirmed_at TIMESTAMP,
+                    report_submitted_at TIMESTAMP
                 )
                 """);
 

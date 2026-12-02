@@ -38,6 +38,12 @@ class AppointmentLifecycleSchedulerTest {
                 )
                 """);
         jdbc.execute("""
+                CREATE TABLE appointment_messages(
+                  id VARCHAR(36) PRIMARY KEY, session_id VARCHAR(36), sender_role VARCHAR(10), content TEXT,
+                  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """);
+        jdbc.execute("""
                 CREATE TABLE notifications(
                   id VARCHAR(36) PRIMARY KEY, recipient_user_id VARCHAR(36), notification_type VARCHAR(30),
                   title VARCHAR(255), message TEXT, action_url VARCHAR(500), is_read BOOLEAN
@@ -86,12 +92,66 @@ class AppointmentLifecycleSchedulerTest {
 
         assertNotNull(jdbc.queryForObject("SELECT reminder_sent_at FROM advising_sessions WHERE id=?", Timestamp.class, upcomingId));
         assertEquals("EXPIRED", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, pendingId));
-        assertEquals("PENDING", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, activePendingId));
+        // Advisors can only accept before the start, so an unanswered request expires once its slot starts.
+        assertEquals("EXPIRED", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, activePendingId));
         assertEquals("AWAITING_REPORT", jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, endedId));
 
-        // Reminder (2) + Expired (1) + Awaiting report (2) = 5 emails total across both runs.
+        // Reminder (2) + Expired (2, one per request) + Report due to the advisor (1) = 5 emails across both runs.
         verify(mailer, times(5)).sendHtmlEmail(anyString(), anyString(), anyString());
-        verify(notifications, times(3)).notifyStudent(eq(studentId), anyMap());
+        // Student: reminder + 2 expiries + "appointment ended"; advisor: reminder + report due.
+        verify(notifications, times(4)).notifyStudent(eq(studentId), anyMap());
         verify(notifications, times(2)).notifyAdvisor(eq(advisorId), anyMap());
+    }
+
+    private String insertSession(String status, String mode, Instant start, Instant end) {
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO advising_sessions(id,student_id,advisor_id,status,consultation_mode,scheduled_at,ended_at)
+                VALUES (?,?,?,?,?,?,?)
+                """, id, studentId, advisorId, status, mode, Timestamp.from(start), Timestamp.from(end));
+        return id;
+    }
+
+    private void insertMessage(String sessionId, String role) {
+        jdbc.update("INSERT INTO appointment_messages(id,session_id,sender_role,content) VALUES (?,?,?,'hi')",
+                UUID.randomUUID().toString(), sessionId, role);
+    }
+
+    private String status(String id) {
+        return jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, id);
+    }
+
+    @Test
+    void neverCompletesWithoutReportAndMarksChatNoShowOnlyAfterTheChatWindowCloses() {
+        Instant now = Instant.now();
+        String chatNoShow = insertSession("AWAITING_REPORT", "CHAT", now.minus(50, ChronoUnit.MINUTES),
+                now.minus(16, ChronoUnit.MINUTES));
+        insertMessage(chatNoShow, "ADVISOR");
+        String chatLateButPresent = insertSession("AWAITING_REPORT", "CHAT", now.minus(55, ChronoUnit.MINUTES),
+                now.minus(20, ChronoUnit.MINUTES));
+        insertMessage(chatLateButPresent, "STUDENT");
+        String chatWithinGrace = insertSession("ACCEPTED", "CHAT", now.minus(40, ChronoUnit.MINUTES),
+                now.minus(10, ChronoUnit.MINUTES));
+        String meetPastGrace = insertSession("ACCEPTED", "MEET", now.minus(55, ChronoUnit.MINUTES),
+                now.minus(20, ChronoUnit.MINUTES));
+
+        scheduler.runLifecycle();
+        scheduler.runLifecycle();
+
+        assertEquals("NO_SHOW", status(chatNoShow));
+        // A student who wrote at any point while the chat was open attended, even if late.
+        assertEquals("AWAITING_REPORT", status(chatLateButPresent));
+        // Still inside the 15 minute grace: the student can still show up.
+        assertEquals("AWAITING_REPORT", status(chatWithinGrace));
+        // Attendance is unknown for Meet/Offline, so the advisor decides; nothing auto-completes.
+        assertEquals("AWAITING_REPORT", status(meetPastGrace));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM advising_sessions WHERE status='COMPLETED'", Integer.class));
+
+        // Exactly one session_ended (NO_SHOW) per participant, despite two runs.
+        verify(notifications, times(1)).notifyAppointment(eq(studentId),
+                argThat(m -> m instanceof java.util.Map<?, ?> map && "NO_SHOW".equals(map.get("status"))));
+        verify(notifications, times(1)).notifyAppointment(eq(advisorId),
+                argThat(m -> m instanceof java.util.Map<?, ?> map && "NO_SHOW".equals(map.get("status"))));
     }
 }

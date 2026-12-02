@@ -112,19 +112,23 @@ class AppointmentStatusHelper {
         if (!List.of("PENDING", "ACCEPTED").contains(current.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Appointment cannot be cancelled in this state");
         }
+        boolean byStudent = current.studentId().equals(actorId.toString());
+        if (byStudent) AppointmentChangeWindow.requireStudentMayCancel(current.status(), current.startTime());
 
         String reason = input != null && input.reason() != null ? input.reason().strip() : "Cancelled by user";
+        // Re-checked in the UPDATE so an accept landing between the read and this write still wins.
         int cancelled = jdbc.update("""
                 UPDATE advising_sessions
                 SET status = 'CANCELLED', summary = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND status IN ('PENDING', 'ACCEPTED') AND scheduled_at>NOW()
-                """, reason, appointmentId.toString());
+                WHERE id = ? AND status IN ('PENDING', ?) AND scheduled_at>NOW()
+                """, reason, appointmentId.toString(),
+                byStudent ? AppointmentChangeWindow.STUDENT_CANCELLABLE_STATUS : "ACCEPTED");
         if (cancelled == 0) throw new ResponseStatusException(HttpStatus.CONFLICT,
                 "Appointment can no longer be cancelled");
         if (meetProvisioner != null) meetProvisioner.delete(appointmentId, current.advisorId() == null
                 ? UUID.fromString(current.studentId()) : UUID.fromString(current.advisorId()));
 
-        String notifyRecipient = current.studentId().equals(actorId.toString())
+        String notifyRecipient = byStudent
                 ? current.advisorId()
                 : current.studentId();
         booking.notifyAppointmentUser(notifyRecipient, "Appointment Cancelled", "An appointment was cancelled: " + reason,

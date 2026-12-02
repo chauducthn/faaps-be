@@ -58,7 +58,7 @@ class AppointmentBookingHelper {
         if (durationMinutes < 15 || durationMinutes > 120) {
             throw new IllegalArgumentException("You can book at most 4 contiguous slots (120 minutes) per appointment");
         }
-        if (start.isBefore(LocalDateTime.now().plusMinutes(30))) {
+        if (start.isBefore(AppointmentChangeWindow.earliestBookableStart())) {
             throw new IllegalArgumentException("Appointments must be booked at least 30 minutes in advance");
         }
 
@@ -115,6 +115,9 @@ class AppointmentBookingHelper {
         if (!"PENDING".equals(current.status()) && !"ACCEPTED".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot reschedule a closed appointment");
         }
+        if (current.studentId().equals(actorId.toString())) {
+            AppointmentChangeWindow.requireStudentMayChange(current.startTime(), "rescheduled");
+        }
 
         LocalDateTime newStart = parseDateTime(input.startTime());
         LocalDateTime newEnd = (input.endTime() != null && !input.endTime().isBlank())
@@ -124,7 +127,7 @@ class AppointmentBookingHelper {
         if (durationMinutes < 15 || durationMinutes > 120) {
             throw new IllegalArgumentException("You can book at most 4 contiguous slots (120 minutes) per appointment");
         }
-        if (newStart.isBefore(LocalDateTime.now().plusMinutes(30))) {
+        if (newStart.isBefore(AppointmentChangeWindow.earliestBookableStart())) {
             throw new IllegalArgumentException("Appointments must be rescheduled at least 30 minutes in advance");
         }
 

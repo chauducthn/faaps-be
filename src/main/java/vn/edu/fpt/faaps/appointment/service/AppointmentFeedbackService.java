@@ -38,10 +38,7 @@ public class AppointmentFeedbackService {
     @Transactional
     public Map<String, Object> saveReport(UUID sessionId, UUID advisorId, ReportInput input) {
         Session session = ownedSession(sessionId, "advisor_id", advisorId);
-        if (!FEEDBACK_READY_STATUSES.contains(session.status())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Report is only available after the session is completed or resolved");
-        }
+        ReportReadiness.require(jdbc, sessionId.toString(), session.status());
         String reportId = jdbc.query("SELECT id FROM appointment_reports WHERE session_id=?",
                 (rs, row) -> rs.getString(1), sessionId.toString()).stream().findFirst().orElse(null);
         if (reportId == null) {
@@ -68,6 +65,12 @@ public class AppointmentFeedbackService {
                     report_submitted_at=COALESCE(report_submitted_at,CURRENT_TIMESTAMP),updated_at=CURRENT_TIMESTAMP
                 WHERE id=?
                 """, input.summary().strip(), input.summary().strip(), sessionId.toString());
+        if (ReportReadiness.closesOpenSession(session.status())) {
+            // Filing the report closed a still-open session: close the chat on both sides too.
+            Map<String, Object> ended = Map.of("type", "session_ended", "appointmentId", sessionId.toString(), "status", "COMPLETED");
+            notifications.notifyAppointment(session.studentId(), ended);
+            notifications.notifyAppointment(session.advisorId(), ended);
+        }
         String title = "Your consultation report is ready";
         String message = "Your advisor has shared the appointment outcome and next steps.";
         String actionUrl = frontendUrl + "/student/appointments?appointment=" + sessionId;
@@ -86,15 +89,25 @@ public class AppointmentFeedbackService {
 
     @Transactional
     public Map<String, Object> rate(UUID sessionId, UUID raterId, String role, RatingInput input) {
+        if (input == null || !isValidStar(input.overall()) || !isValidStar(input.criterion1())
+                || !isValidStar(input.criterion2()) || !isValidStar(input.criterion3())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "All 4 star ratings are required (1 to 5)");
+        }
         String normalizedRole = role.toUpperCase();
         if (!"STUDENT".equals(normalizedRole) && !"ADVISOR".equals(normalizedRole)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only students and advisors can rate");
         }
         Session session = ownedSession(sessionId, "STUDENT".equals(normalizedRole) ? "student_id" : "advisor_id", raterId);
-        if (!FEEDBACK_READY_STATUSES.contains(session.status()) || session.endedAt() == null
-                || LocalDateTime.now().isAfter(session.endedAt().plusDays(7))) {
+        LocalDateTime now = LocalDateTime.now();
+        boolean studentConfirmedStarted = "STUDENT".equals(normalizedRole) && ("AWAITING_REPORT".equals(session.status())
+                || ("ACCEPTED".equals(session.status()) && session.scheduledAt() != null && !now.isBefore(session.scheduledAt())));
+        boolean statusAllowed = FEEDBACK_READY_STATUSES.contains(session.status()) || studentConfirmedStarted;
+        boolean expired = session.endedAt() != null && now.isAfter(session.endedAt().plusDays(7));
+        if (!statusAllowed || (!studentConfirmedStarted && session.endedAt() == null) || expired) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Rating is only available within 7 days after the session is completed or resolved");
+                    "STUDENT".equals(normalizedRole)
+                            ? "Rating is available once the confirmed session starts and within 7 days after it ends"
+                            : "Rating is only available within 7 days after the session is completed or resolved");
         }
         Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM appointment_ratings WHERE session_id=? AND rater_role=?",
                 Integer.class, sessionId.toString(), normalizedRole);
@@ -106,6 +119,10 @@ public class AppointmentFeedbackService {
                 """, UUID.randomUUID().toString(), sessionId.toString(), raterId.toString(), normalizedRole,
                 rateeId, input.overall(), input.criterion1(), input.criterion2(), input.criterion3(), input.comment());
         return Map.of("submitted", true);
+    }
+
+    private static boolean isValidStar(int value) {
+        return value >= 1 && value <= 5;
     }
 
     public Map<String, Object> reportForStudent(UUID sessionId, UUID studentId) {
@@ -202,10 +219,11 @@ public class AppointmentFeedbackService {
 
     private Session ownedSession(UUID id, String ownerColumn, UUID owner) {
         if (!"student_id".equals(ownerColumn) && !"advisor_id".equals(ownerColumn)) throw new IllegalArgumentException("Invalid owner");
-        List<Session> rows = jdbc.query("SELECT id,student_id,advisor_id,status,ended_at FROM advising_sessions WHERE id=? AND "
+        List<Session> rows = jdbc.query("SELECT id,student_id,advisor_id,status,scheduled_at,ended_at FROM advising_sessions WHERE id=? AND "
                 + ownerColumn + "=?", (rs, row) -> new Session(rs.getString("id"), rs.getString("student_id"),
-                rs.getString("advisor_id"), rs.getString("status"), rs.getTimestamp("ended_at") == null ? null
-                        : rs.getTimestamp("ended_at").toLocalDateTime()), id.toString(), owner.toString());
+                rs.getString("advisor_id"), rs.getString("status"),
+                rs.getTimestamp("scheduled_at") == null ? null : rs.getTimestamp("scheduled_at").toLocalDateTime(),
+                rs.getTimestamp("ended_at") == null ? null : rs.getTimestamp("ended_at").toLocalDateTime()), id.toString(), owner.toString());
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Appointment not found");
         return rows.get(0);
     }
@@ -215,7 +233,7 @@ public class AppointmentFeedbackService {
         catch (JsonProcessingException ex) { throw new IllegalStateException("Unable to store report revision", ex); }
     }
 
-    private record Session(String id, String studentId, String advisorId, String status, LocalDateTime endedAt) {}
+    private record Session(String id, String studentId, String advisorId, String status, LocalDateTime scheduledAt, LocalDateTime endedAt) {}
     public record ActionItemInput(String content, String dueDate) {}
     public record ReportInput(String summary, String outcome, String internalNote, List<ActionItemInput> actionItems) {}
     public record RatingInput(int overall, int criterion1, int criterion2, int criterion3, String comment) {

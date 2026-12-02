@@ -102,7 +102,7 @@ class AppointmentAvailabilityHelper {
         }, advisorId.toString(), Timestamp.valueOf(dayStart), Timestamp.valueOf(dayEnd));
 
         List<AvailableSlotDto> availableSlots = new ArrayList<>();
-        LocalDateTime minBookableStart = LocalDateTime.now().plusMinutes(30);
+        LocalDateTime minBookableStart = AppointmentChangeWindow.earliestBookableStart();
 
         for (Map<String, Object> window : windows) {
             LocalTime windowStart = ((Time) window.get("start_time")).toLocalTime();
