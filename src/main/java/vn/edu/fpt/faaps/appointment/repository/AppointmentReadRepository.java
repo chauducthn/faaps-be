@@ -25,7 +25,7 @@ public class AppointmentReadRepository {
             SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                    s.advisor_id, a.full_name AS advisor_name, s.advising_request_id, s.scheduled_at, s.ended_at,
                    s.duration_minutes, s.agenda, s.status, s.summary, s.consultation_summary, s.created_at,
-                   s.consultation_mode, s.location, s.meeting_link, s.confirmed_at
+                   s.consultation_mode, s.location, s.meeting_link, s.confirmed_at, s.report_submitted_at
             FROM advising_sessions s JOIN users u ON u.id = s.student_id
             LEFT JOIN students st ON st.user_id = s.student_id JOIN users a ON a.id = s.advisor_id
             """;
@@ -33,7 +33,7 @@ public class AppointmentReadRepository {
             SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                    s.advisor_id, a.full_name AS advisor_name, NULL AS advising_request_id, s.scheduled_at, s.ended_at,
                    s.duration_minutes, s.agenda, s.status, s.summary, NULL AS consultation_summary, s.created_at,
-                   NULL AS consultation_mode, s.location, s.meeting_link, NULL AS confirmed_at
+                   NULL AS consultation_mode, s.location, s.meeting_link, NULL AS confirmed_at, NULL AS report_submitted_at
             FROM advising_sessions s JOIN users u ON u.id = s.student_id
             LEFT JOIN students st ON st.user_id = s.student_id JOIN users a ON a.id = s.advisor_id
             """;
@@ -58,7 +58,7 @@ public class AppointmentReadRepository {
                     SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                            s.advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
                            s.summary, s.consultation_summary, s.created_at, s.consultation_mode, s.location,
-                           s.meeting_link, s.confirmed_at
+                           s.meeting_link, s.confirmed_at, s.report_submitted_at
                     FROM advising_sessions s JOIN users u ON u.id = s.student_id
                     LEFT JOIN students st ON st.user_id = s.student_id
                     WHERE s.advisor_id = ? AND s.advisor_hidden_at IS NULL
@@ -71,7 +71,7 @@ public class AppointmentReadRepository {
                         SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                                s.advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
                                s.summary, s.consultation_summary, s.created_at, s.consultation_mode, s.location,
-                               s.meeting_link, s.confirmed_at
+                               s.meeting_link, s.confirmed_at, s.report_submitted_at
                         FROM advising_sessions s JOIN users u ON u.id = s.student_id
                         LEFT JOIN students st ON st.user_id = s.student_id
                         WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
@@ -82,7 +82,7 @@ public class AppointmentReadRepository {
                         SELECT s.id, s.student_id, u.full_name AS student_name, st.student_code,
                                NULL AS advising_request_id, s.scheduled_at, s.ended_at, s.duration_minutes, s.agenda, s.status,
                                s.summary, NULL AS consultation_summary, s.created_at, NULL AS consultation_mode,
-                               s.location, s.meeting_link, NULL AS confirmed_at
+                               s.location, s.meeting_link, NULL AS confirmed_at, NULL AS report_submitted_at
                         FROM advising_sessions s JOIN users u ON u.id = s.student_id
                         LEFT JOIN students st ON st.user_id = s.student_id
                         WHERE s.advisor_id = ? AND s.scheduled_at >= ? AND s.scheduled_at <= ?
@@ -145,7 +145,7 @@ public class AppointmentReadRepository {
                 start.format(ISO_DT), end.format(ISO_DT), rs.getString("agenda"), status,
                 decisionNote, consultationSummary, created == null ? null : created.toLocalDateTime().format(ISO_DT),
                 rs.getString("consultation_mode"), rs.getString("location"), rs.getString("meeting_link"),
-                rs.getTimestamp("confirmed_at") == null ? null : rs.getTimestamp("confirmed_at").toLocalDateTime().format(ISO_DT));
+                isoOrNull(rs, "confirmed_at"), isoOrNull(rs, "report_submitted_at"));
     }
 
     private BookedAppointmentDto mapBooked(ResultSet rs, int row) throws SQLException {
@@ -165,7 +165,12 @@ public class AppointmentReadRepository {
                 end.format(ISO_DT), rs.getString("agenda"), status, decisionNote, consultationSummary,
                 created == null ? null : created.toLocalDateTime().format(ISO_DT),
                 rs.getString("consultation_mode"), rs.getString("location"), rs.getString("meeting_link"),
-                rs.getTimestamp("confirmed_at") == null ? null : rs.getTimestamp("confirmed_at").toLocalDateTime().format(ISO_DT));
+                isoOrNull(rs, "confirmed_at"), isoOrNull(rs, "report_submitted_at"));
+    }
+
+    private static String isoOrNull(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toLocalDateTime().format(ISO_DT);
     }
 
     private LocalDateTime end(ResultSet rs, LocalDateTime start) throws SQLException {

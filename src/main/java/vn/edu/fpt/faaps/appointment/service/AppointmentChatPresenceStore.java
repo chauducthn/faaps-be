@@ -64,6 +64,13 @@ public class AppointmentChatPresenceStore {
         aiBySession.remove(sessionId.toString());
     }
 
+    public void clearSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) return;
+        aiBySession.remove(sessionId);
+        typingBySessionAndRole.remove(sessionId + ":STUDENT");
+        typingBySessionAndRole.remove(sessionId + ":ADVISOR");
+    }
+
     public Map<String, Object> snapshotFor(UUID sessionId, String viewerRole) {
         long now = Instant.now().toEpochMilli();
         String counterpartRole = "STUDENT".equalsIgnoreCase(viewerRole) ? "ADVISOR" : "STUDENT";

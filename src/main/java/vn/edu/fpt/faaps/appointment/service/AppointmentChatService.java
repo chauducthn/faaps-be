@@ -15,6 +15,7 @@ import vn.edu.fpt.faaps.ai.service.AppointmentChatAiService;
 
 @Service
 public class AppointmentChatService {
+    static final long CHAT_OPEN_LEAD_MINUTES = 5L;
     private final JdbcTemplate jdbc;
     private final AdminNotificationPublisher sockets;
     private final ApplicationEventPublisher events;
@@ -91,6 +92,7 @@ public class AppointmentChatService {
         if (!List.of("ACCEPTED", "AWAITING_REPORT").contains(session.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This appointment chat is read-only");
         }
+        requireChatWindowOpen(sessionId);
         if (content == null || content.isBlank() || content.length() > 4000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Message must be between 1 and 4000 characters");
         }
@@ -133,7 +135,7 @@ public class AppointmentChatService {
         return message;
     }
 
-    private Session participant(UUID id, UUID actor, String role) {
+    Session participant(UUID id, UUID actor, String role) {
         String normalized = role == null ? "" : role.toUpperCase();
         if (!"STUDENT".equals(normalized) && !"ADVISOR".equals(normalized)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only appointment participants can access chat");
@@ -150,13 +152,30 @@ public class AppointmentChatService {
         return session;
     }
 
-    private void requireChat(Session session) {
+    /**
+     * The chat accepts messages from CHAT_OPEN_LEAD before the start until the close grace after the end. A student
+     * message inside this window is what counts as attendance, so the window is enforced here, not only in the UI.
+     */
+    private void requireChatWindowOpen(UUID sessionId) {
+        java.time.Instant now = java.time.Instant.now();
+        Integer open = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM advising_sessions WHERE id=? AND scheduled_at<=? AND ended_at>=?
+                """, Integer.class, sessionId.toString(),
+                java.sql.Timestamp.from(now.plus(CHAT_OPEN_LEAD_MINUTES, java.time.temporal.ChronoUnit.MINUTES)),
+                java.sql.Timestamp.from(now.minus(AppointmentLifecycleScheduler.CHAT_CLOSE_GRACE_MINUTES,
+                        java.time.temporal.ChronoUnit.MINUTES)));
+        if (open == null || open == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The chat is only open around the appointment time");
+        }
+    }
+
+    void requireChat(Session session) {
         if (!"CHAT".equalsIgnoreCase(session.mode())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Chat is available for CHAT appointments only");
         }
     }
 
-    private record Session(String id, String studentId, String advisorId, String status, String mode) {}
+    record Session(String id, String studentId, String advisorId, String status, String mode) {}
     public record Message(String id, String appointmentId, String senderUserId, String senderRole,
             String senderName, String senderAvatarUrl, String invokedByUserId, String content, String createdAt) {}
 }

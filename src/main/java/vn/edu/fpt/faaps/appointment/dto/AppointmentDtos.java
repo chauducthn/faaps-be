@@ -108,25 +108,26 @@ public class AppointmentDtos {
             String consultationMode,
             String location,
             String meetingLink,
-            String confirmedAt
+            String confirmedAt,
+            String reportSubmittedAt
     ) {
         public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String advisingRequestId, String startTime, String endTime, String reason, String status,
                 String decisionNote, String consultationSummary, String createdAt) {
             this(id, studentId, studentName, studentCode, advisingRequestId, startTime, endTime, reason, status,
-                    decisionNote, consultationSummary, createdAt, null, null, null, null);
+                    decisionNote, consultationSummary, createdAt, null, null, null, null, null);
         }
         public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String startTime, String endTime, String reason, String status, String decisionNote,
                 String consultationSummary, String createdAt) {
             this(id, studentId, studentName, studentCode, null, startTime, endTime, reason, status,
-                    decisionNote, consultationSummary, createdAt, null, null, null, null);
+                    decisionNote, consultationSummary, createdAt, null, null, null, null, null);
         }
 
         public AdvisorAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String startTime, String endTime, String reason, String status, String decisionNote, String createdAt) {
             this(id, studentId, studentName, studentCode, null, startTime, endTime, reason, status, decisionNote,
-                    "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt, null, null, null, null);
+                    "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt, null, null, null, null, null);
         }
     }
 
@@ -148,13 +149,14 @@ public class AppointmentDtos {
             String consultationMode,
             String location,
             String meetingLink,
-            String confirmedAt
+            String confirmedAt,
+            String reportSubmittedAt
     ) {
         public BookedAppointmentDto(String id, String studentId, String studentName, String studentCode,
                 String advisorId, String advisorName, String startTime, String endTime, String reason,
                 String status, String decisionNote, String consultationSummary, String createdAt) {
             this(id, studentId, studentName, studentCode, advisorId, advisorName, null, startTime, endTime,
-                    reason, status, decisionNote, consultationSummary, createdAt, null, null, null, null);
+                    reason, status, decisionNote, consultationSummary, createdAt, null, null, null, null, null);
         }
 
         public BookedAppointmentDto(String id, String studentId, String studentName, String studentCode,
@@ -162,7 +164,7 @@ public class AppointmentDtos {
                 String status, String decisionNote, String createdAt) {
             this(id, studentId, studentName, studentCode, advisorId, advisorName, null, startTime, endTime, reason,
                     status, decisionNote, "COMPLETED".equalsIgnoreCase(status) ? decisionNote : null, createdAt,
-                    null, null, null, null);
+                    null, null, null, null, null);
         }
     }
 }

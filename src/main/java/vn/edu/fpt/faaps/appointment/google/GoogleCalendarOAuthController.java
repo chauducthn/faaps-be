@@ -29,6 +29,7 @@ public class GoogleCalendarOAuthController {
     private final JdbcTemplate jdbc;
     private final StringRedisTemplate redis;
     private final TokenCipher cipher;
+    private final GoogleMeetProvisioner meetProvisioner;
     private final RestClient http = RestClient.create();
     private final String clientId;
     private final String clientSecret;
@@ -36,11 +37,12 @@ public class GoogleCalendarOAuthController {
     private final String frontendUrl;
 
     public GoogleCalendarOAuthController(JdbcTemplate jdbc, StringRedisTemplate redis, TokenCipher cipher,
+            GoogleMeetProvisioner meetProvisioner,
             @Value("${GOOGLE_CLIENT_ID:}") String clientId,
             @Value("${GOOGLE_CLIENT_SECRET:}") String clientSecret,
             @Value("${faaps.google-calendar.callback-url:http://localhost:8080/api/advisor/google-calendar/callback}") String callbackUrl,
             @Value("${faaps.frontend-url:http://localhost:5173}") String frontendUrl) {
-        this.jdbc = jdbc; this.redis = redis; this.cipher = cipher;
+        this.jdbc = jdbc; this.redis = redis; this.cipher = cipher; this.meetProvisioner = meetProvisioner;
         this.clientId = clientId; this.clientSecret = clientSecret; this.callbackUrl = callbackUrl;
         this.frontendUrl = frontendUrl.replaceAll("/$", "");
     }
@@ -50,6 +52,7 @@ public class GoogleCalendarOAuthController {
         var rows = jdbc.query("SELECT google_email FROM google_calendar_credentials WHERE advisor_id=?",
                 (rs, row) -> rs.getString(1), advisor.id().toString());
         return Map.of("configured", configured(), "connected", !rows.isEmpty(),
+                "fallbackAvailable", configured() && meetProvisioner.hasFallbackCredential(),
                 "googleEmail", rows.isEmpty() ? "" : rows.get(0));
     }
 

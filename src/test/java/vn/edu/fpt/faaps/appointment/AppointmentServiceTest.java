@@ -1,5 +1,8 @@
 package vn.edu.fpt.faaps.appointment;
 
+import org.springframework.http.HttpStatus;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.CancelAppointmentDto;
+import vn.edu.fpt.faaps.appointment.dto.AppointmentDtos.RescheduleAppointmentDto;
 import vn.edu.fpt.faaps.appointment.service.AppointmentService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -216,5 +219,66 @@ class AppointmentServiceTest {
         String tooSoon = LocalDateTime.now().plusMinutes(15).withSecond(0).withNano(0).toString();
         assertThrows(IllegalArgumentException.class, () -> appointmentService.bookAppointment(studentId,
                 new BookAppointmentDto(advisorId, tooSoon, "Urgent question", null, "CHAT", null)));
+    }
+
+    private String insertAccepted(LocalDateTime start) {
+        return insertSession(start, "ACCEPTED");
+    }
+
+    private String insertSession(LocalDateTime start, String status) {
+        String id = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO advising_sessions
+                    (id, student_id, advisor_id, session_type, consultation_mode, scheduled_at, ended_at,
+                     duration_minutes, status, agenda)
+                VALUES (?, ?, ?, 'VIRTUAL', 'CHAT', ?, ?, 30, ?, 'Review progress')
+                """, id, studentId.toString(), advisorId.toString(),
+                Timestamp.valueOf(start), Timestamp.valueOf(start.plusMinutes(30)), status);
+        return id;
+    }
+
+    private String statusOf(String id) {
+        return jdbc.queryForObject("SELECT status FROM advising_sessions WHERE id=?", String.class, id);
+    }
+
+    @Test
+    void studentCannotCancelOrRescheduleCloseToTheStartOrDuringTheSession() {
+        String startsSoon = insertAccepted(LocalDateTime.now().plusMinutes(20));
+        String inProgress = insertAccepted(LocalDateTime.now().minusMinutes(10));
+        String tomorrow = LocalDateTime.now().plusDays(1).withHour(9).withMinute(0).withSecond(0).withNano(0).toString();
+
+        for (String id : List.of(startsSoon, inProgress)) {
+            ResponseStatusException cancel = assertThrows(ResponseStatusException.class, () -> appointmentService
+                    .cancelAppointment(UUID.fromString(id), studentId, new CancelAppointmentDto("Something came up")));
+            assertEquals(HttpStatus.CONFLICT, cancel.getStatusCode());
+            ResponseStatusException move = assertThrows(ResponseStatusException.class, () -> appointmentService
+                    .rescheduleAppointment(UUID.fromString(id), studentId, new RescheduleAppointmentDto(tomorrow, "Later")));
+            assertEquals(HttpStatus.CONFLICT, move.getStatusCode());
+            assertEquals("ACCEPTED", statusOf(id));
+        }
+    }
+
+    @Test
+    void studentCanCancelAPendingRequestWellAheadAndAdvisorKeepsTheirOwnRule() {
+        String pending = insertSession(LocalDateTime.now().plusHours(2), "PENDING");
+        appointmentService.cancelAppointment(UUID.fromString(pending), studentId, new CancelAppointmentDto("Conflict"));
+        assertEquals("CANCELLED", statusOf(pending));
+
+        // The lock is student-only: the advisor can still cancel a session that starts soon.
+        String startsSoon = insertAccepted(LocalDateTime.now().plusMinutes(20));
+        appointmentService.cancelAppointment(UUID.fromString(startsSoon), advisorId, new CancelAppointmentDto("Sick leave"));
+        assertEquals("CANCELLED", statusOf(startsSoon));
+    }
+
+    @Test
+    void studentCannotCancelOnceTheAdvisorAcceptedEvenWellAhead() {
+        // An accepted booking is a commitment: only the advisor may still cancel it.
+        String accepted = insertAccepted(LocalDateTime.now().plusDays(2));
+
+        ResponseStatusException cancel = assertThrows(ResponseStatusException.class, () -> appointmentService
+                .cancelAppointment(UUID.fromString(accepted), studentId, new CancelAppointmentDto("Changed my mind")));
+
+        assertEquals(HttpStatus.CONFLICT, cancel.getStatusCode());
+        assertEquals("ACCEPTED", statusOf(accepted));
     }
 }
