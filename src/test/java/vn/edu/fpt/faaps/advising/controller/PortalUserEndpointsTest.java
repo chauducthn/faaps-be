@@ -57,6 +57,31 @@ class PortalUserEndpointsTest {
     }
 
     @Test
+    void filtersAssignedStudentsByMajorCohortSemesterAndGpaBounds() {
+        UUID aiStudent = UUID.randomUUID();
+        String studentRole = jdbc.queryForObject("SELECT id FROM roles WHERE code='STUDENT'", String.class);
+        String aiMajor = UUID.randomUUID().toString();
+        String k18 = UUID.randomUUID().toString();
+        String sem = jdbc.queryForObject("SELECT id FROM semesters LIMIT 1", String.class);
+        jdbc.update("INSERT INTO majors VALUES (?,'AI','Artificial Intelligence')", aiMajor);
+        jdbc.update("INSERT INTO curriculum_versions VALUES (?,'K18')", k18);
+        jdbc.update("INSERT INTO users VALUES (?,?, 'Tran Thi Hoa','hoa@fpt.edu.vn',NULL,'ACTIVE')", aiStudent, studentRole);
+        jdbc.update("INSERT INTO students VALUES (?,'SE180123',?,?,?,3,4.50,42,'PROBATION')", aiStudent, aiMajor, k18, sem);
+        jdbc.update("INSERT INTO student_advisor_assignments VALUES (?,?,?,?,CURRENT_DATE,CURRENT_TIMESTAMP,NULL,TRUE,'ACTIVE')",
+                UUID.randomUUID(), aiStudent, advisor, "AI K18");
+
+        var svc = new AdvisorStudentService(jdbc);
+        assertEquals(2, svc.list(advisor, new AdvisorStudentService.Filter(null, "ALL", null, null, null, null, null), 0, 20).totalElements());
+        assertEquals(1, svc.list(advisor, new AdvisorStudentService.Filter(null, null, "AI", null, null, null, null), 0, 20).totalElements());
+        assertEquals(1, svc.list(advisor, new AdvisorStudentService.Filter(null, null, null, "K17", null, null, null), 0, 20).totalElements());
+        assertEquals(1, svc.list(advisor, new AdvisorStudentService.Filter(null, null, null, null, 3, null, null), 0, 20).totalElements());
+        assertEquals(1, svc.list(advisor, new AdvisorStudentService.Filter(null, null, null, null, null, null, new java.math.BigDecimal("5.00")), 0, 20).totalElements());
+        assertEquals(1, svc.list(advisor, new AdvisorStudentService.Filter(null, null, null, null, null, new java.math.BigDecimal("8.00"), null), 0, 20).totalElements());
+        assertThrows(IllegalArgumentException.class, () -> svc.list(advisor,
+                new AdvisorStudentService.Filter(null, null, null, null, null, new java.math.BigDecimal("8.0"), new java.math.BigDecimal("5.0")), 0, 20));
+    }
+
+    @Test
     void notificationsAreRecipientScoped() {
         UUID id=UUID.randomUUID();
         jdbc.update("INSERT INTO notifications VALUES (?,?,'INFO','Title','Message',NULL,NULL,NULL,FALSE,NULL,CURRENT_TIMESTAMP)",id,student);

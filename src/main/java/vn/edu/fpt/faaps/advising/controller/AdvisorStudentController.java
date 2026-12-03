@@ -39,9 +39,15 @@ public class AdvisorStudentController {
     public AdvisorStudentService.Page list(@AuthenticationPrincipal AuthSession advisor,
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String major,
+            @RequestParam(required = false) String cohort,
+            @RequestParam(required = false) Integer semester,
+            @RequestParam(required = false) BigDecimal minGpa,
+            @RequestParam(required = false) BigDecimal maxGpa,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return students.list(advisor.id(), search, status, page, size);
+        var filter = new AdvisorStudentService.Filter(search, status, major, cohort, semester, minGpa, maxGpa);
+        return students.list(advisor.id(), filter, page, size);
     }
 
     @GetMapping("/{studentId}")
