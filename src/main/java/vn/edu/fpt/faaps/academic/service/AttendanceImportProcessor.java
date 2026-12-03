@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -18,6 +17,7 @@ import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImport
 
 final class AttendanceImportProcessor {
     private static final DateTimeFormatter ISO_DT = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+    static final int MAX_BULK_DELETE = 500;
 
     private final JdbcTemplate jdbc;
     private final AttendanceSchemaInitializer schema;
@@ -29,11 +29,19 @@ final class AttendanceImportProcessor {
         this.jdbc = jdbc;
         this.schema = schema;
         this.deltaUpdater = deltaUpdater;
-        this.previewHelper = new AttendanceImportPreviewHelper(jdbc, schema, configStore, deltaUpdater);
+        this.previewHelper = new AttendanceImportPreviewHelper(jdbc, schema, configStore);
     }
 
     AttendanceImportPreview previewImport(MultipartFile file) throws IOException {
         return previewHelper.previewImport(file);
+    }
+
+    AdminAttendanceService.AttendanceImportRowPage listRows(UUID importId, String filter, int page, int size) {
+        return previewHelper.listRows(importId, filter, page, size);
+    }
+
+    String errorsCsv(UUID importId) {
+        return previewHelper.errorsCsv(importId);
     }
 
     AttendanceImportHistoryItem confirmImport(UUID importId) {
@@ -49,18 +57,14 @@ final class AttendanceImportProcessor {
 
         int warningCount = 0;
         int failCount = 0;
-        List<AttendanceChangeNotification> pendingNotifications = new ArrayList<>();
         for (AttendanceImportRow row : validRows) {
             if ("WARNING".equalsIgnoreCase(row.result())) {
                 warningCount++;
             } else if ("FAIL".equalsIgnoreCase(row.result())) {
                 failCount++;
             }
-            AttendanceChangeNotification change = deltaUpdater.applyAttendanceRowWithDeltaCheck(row);
-            if (change != null) {
-                pendingNotifications.add(change);
-            }
         }
+        List<AttendanceChangeNotification> pendingNotifications = deltaUpdater.applyAttendanceRows(validRows);
 
         LocalDateTime confirmedAt = LocalDateTime.now();
         jdbc.update("""
@@ -74,6 +78,28 @@ final class AttendanceImportProcessor {
         }
         return new AttendanceImportHistoryItem(importId.toString(), meta.fileName(),
                 validRows.size(), warningCount, failCount, confirmedAt.format(ISO_DT));
+    }
+
+    /**
+     * Deletes imports (confirmed ones or previews left behind) and the rows stored with them. Attendance records
+     * already written stay: a record is not tied to the import that last changed it, so it cannot be rolled back.
+     */
+    int deleteImports(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new IllegalArgumentException("Select at least one import to delete.");
+        }
+        if (ids.size() > MAX_BULK_DELETE) {
+            throw new IllegalArgumentException("Delete at most " + MAX_BULK_DELETE + " imports at a time.");
+        }
+        schema.ensureSchema();
+        List<String> distinct = ids.stream().filter(java.util.Objects::nonNull).map(UUID::toString).distinct().toList();
+        if (distinct.isEmpty()) {
+            throw new IllegalArgumentException("Select at least one import to delete.");
+        }
+        String placeholders = String.join(", ", java.util.Collections.nCopies(distinct.size(), "?"));
+        Object[] args = distinct.toArray();
+        jdbc.update("DELETE FROM attendance_import_rows WHERE import_id IN (" + placeholders + ")", args);
+        return jdbc.update("DELETE FROM attendance_imports WHERE id IN (" + placeholders + ")", args);
     }
 
     List<AttendanceImportHistoryItem> listImports() {
