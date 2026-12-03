@@ -42,17 +42,17 @@ public class AdvisorProactiveAdvisingService {
         String advisorName = advisorName(advisorId);
         String type = normalizeBookingType(request.sessionType());
         LocalDateTime scheduledAt = parseScheduledAt(request.scheduledAt());
-        LocalDateTime endedAt = scheduledAt.plusMinutes(DEFAULT_DURATION_MINUTES);
+        LocalDateTime endedAt = resolveEndedAt(scheduledAt, request.endTime());
         String sessionId = UUID.randomUUID().toString();
         String agenda = request.agenda().strip();
         String location = trimOrNull(request.location());
         String meetingLink = trimOrNull(request.meetingLink());
-        String mode = "VIRTUAL".equals(type) ? "MEET" : "OFFLINE";
+        String mode = normalizeConsultationMode(request.consultationMode(), type);
 
         insertProactiveSession(sessionId, student.id(), advisorId.toString(), type, mode,
                 scheduledAt, endedAt, location, meetingLink, agenda);
 
-        if ("VIRTUAL".equals(type) && meetingLink == null && meetProvisioner != null) {
+        if ("MEET".equals(mode) && meetingLink == null && meetProvisioner != null) {
             var provisioned = meetProvisioner.tryProvision(UUID.fromString(sessionId), advisorId);
             if (provisioned != null) meetingLink = provisioned.meetingLink();
         }
@@ -151,6 +151,24 @@ public class AdvisorProactiveAdvisingService {
         }
     }
 
+    private static LocalDateTime resolveEndedAt(LocalDateTime scheduledAt, String rawEndTime) {
+        if (rawEndTime == null || rawEndTime.isBlank()) {
+            return scheduledAt.plusMinutes(DEFAULT_DURATION_MINUTES);
+        }
+        LocalDateTime parsed = parseScheduledAt(rawEndTime);
+        return parsed.isAfter(scheduledAt) ? parsed : scheduledAt.plusMinutes(DEFAULT_DURATION_MINUTES);
+    }
+
+    private static String normalizeConsultationMode(String rawMode, String type) {
+        if (rawMode != null && !rawMode.isBlank()) {
+            String upper = rawMode.strip().toUpperCase(Locale.ROOT);
+            if ("CHAT".equals(upper) || "MEET".equals(upper) || "OFFLINE".equals(upper)) {
+                return upper;
+            }
+        }
+        return "VIRTUAL".equals(type) ? "MEET" : "OFFLINE";
+    }
+
     private static String trimOrNull(String value) {
         return value == null || value.isBlank() ? null : value.strip();
     }
@@ -158,7 +176,12 @@ public class AdvisorProactiveAdvisingService {
     private record UserContact(String id, String fullName, String email) {}
 
     public record ProactiveAppointmentRequest(UUID studentId, String sessionType, String scheduledAt,
-            String location, String meetingLink, String agenda) {}
+            String endTime, String consultationMode, String location, String meetingLink, String agenda) {
+        public ProactiveAppointmentRequest(UUID studentId, String sessionType, String scheduledAt,
+                String location, String meetingLink, String agenda) {
+            this(studentId, sessionType, scheduledAt, null, null, location, meetingLink, agenda);
+        }
+    }
 
     public record EmailAdvisingRequest(UUID studentId, String subject, String message) {}
 
