@@ -126,45 +126,42 @@ class ProfileAndOpenAdvisingTest {
     }
 
     @Test
-    void openPoolAdvisingPrioritizesSameMajorGroupSupportsMultiAdvisorAndScopeMine() {
+    void assignedAdvisorTicketVisibilityOnlyShowsOwnAssignedStudents() {
+        jdbc.update("INSERT INTO student_advisor_assignments VALUES (?, ?, ?, 'ACTIVE', NULL)",
+                UUID.randomUUID().toString(), studentBitId.toString(), advisorBitId.toString());
+        jdbc.update("INSERT INTO student_advisor_assignments VALUES (?, ?, ?, 'ACTIVE', NULL)",
+                UUID.randomUUID().toString(), studentBbaId.toString(), advisorBbaId.toString());
+
         UUID reqBit = UUID.randomUUID();
         UUID reqBba = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO advising_requests(id,student_id,advisor_id,request_type,title,description,status,created_at,updated_at)
-                VALUES (?,?,NULL,'COURSE_SELECTION','BIT Q','desc','PENDING',TIMESTAMP '2026-11-27 08:00:00',TIMESTAMP '2026-11-27 08:00:00')
-                """, reqBit.toString(), studentBitId.toString());
+                VALUES (?,?,?,'COURSE_SELECTION','BIT Q','desc','PENDING',TIMESTAMP '2026-11-27 08:00:00',TIMESTAMP '2026-11-27 08:00:00')
+                """, reqBit.toString(), studentBitId.toString(), advisorBitId.toString());
         jdbc.update("""
                 INSERT INTO advising_requests(id,student_id,advisor_id,request_type,title,description,status,created_at,updated_at)
-                VALUES (?,?,NULL,'COURSE_SELECTION','BBA Q','desc','PENDING',TIMESTAMP '2026-11-27 09:00:00',TIMESTAMP '2026-11-27 09:00:00')
-                """, reqBba.toString(), studentBbaId.toString());
+                VALUES (?,?,?,'COURSE_SELECTION','BBA Q','desc','PENDING',TIMESTAMP '2026-11-27 09:00:00',TIMESTAMP '2026-11-27 09:00:00')
+                """, reqBba.toString(), studentBbaId.toString(), advisorBbaId.toString());
 
-        // BIT advisor sees both, with BIT student prioritized first despite earlier timestamp
         List<AdvisingConversationService.Request> allForBit = conversations.list(advisorBitId, true, null, null, "ALL");
-        assertEquals(2, allForBit.size());
+        assertEquals(1, allForBit.size());
         assertEquals(reqBit.toString(), allForBit.get(0).id());
         assertTrue(allForBit.get(0).sameMajorGroup());
-        assertFalse(allForBit.get(1).sameMajorGroup());
 
-        // First reply sets advisor_id; second advisor can still reply without 409 lock
-        var afterFirstReply = conversations.addMessage(advisorBitId, true, reqBit, "First reply", false);
-        assertEquals(advisorBitId.toString(), afterFirstReply.request().advisorId());
-        assertEquals("IN_PROGRESS", afterFirstReply.request().status());
+        List<AdvisingConversationService.Request> allForBba = conversations.list(advisorBbaId, true, null, null, "ALL");
+        assertEquals(1, allForBba.size());
+        assertEquals(reqBba.toString(), allForBba.get(0).id());
+        assertFalse(allForBba.get(0).id().equals(reqBit.toString()));
 
-        var afterSecondReply = conversations.addMessage(advisorBbaId, true, reqBit, "Second advisor chime-in", false);
-        assertEquals(advisorBitId.toString(), afterSecondReply.request().advisorId());
-        assertEquals(2, afterSecondReply.messages().size());
+        assertThrows(ResponseStatusException.class,
+                () -> conversations.detail(advisorBbaId, true, reqBit));
 
-        // scope=MINE shows participated requests for both advisors
-        assertEquals(1, conversations.list(advisorBitId, true, null, null, "MINE").size());
-        assertEquals(1, conversations.list(advisorBbaId, true, null, null, "MINE").size());
-
-        // CANCELLED does not require resolutionSummary; REJECTED does
         assertThrows(IllegalArgumentException.class,
                 () -> conversations.changeStatus(advisorBitId, true, reqBit, "REJECTED", null));
         var cancelled = conversations.changeStatus(advisorBbaId, true, reqBba, "CANCELLED", null);
         assertEquals("CANCELLED", cancelled.request().status());
-        var rejected = conversations.changeStatus(advisorBitId, true, reqBit, "REJECTED", "Out of scope");
-        assertEquals("REJECTED", rejected.request().status());
-        assertEquals("Out of scope", rejected.request().resolutionSummary());
+        var resolved = conversations.changeStatus(advisorBitId, true, reqBit, "RESOLVED", "Take SWD392 next term");
+        assertEquals("RESOLVED", resolved.request().status());
+        assertEquals("Take SWD392 next term", resolved.request().resolutionSummary());
     }
 }

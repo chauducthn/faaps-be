@@ -74,14 +74,17 @@ public class AssignmentRequestService {
         status.put("advisorId", advisors.isEmpty() ? null : advisors.get(0));
         status.put("pendingRequestId", pending.isEmpty() ? null : pending.get(0));
         status.put("canRequestAdvisor", advisors.isEmpty() && pending.isEmpty());
-        status.put("canRequestAdvising", true);
+        status.put("canRequestAdvising", !advisors.isEmpty());
         return status;
     }
 
     @Transactional
     public Map<String, Object> requestAdvising(UUID studentId, String title, String description) {
         List<String> advisors = activeAdvisors(studentId);
-        String advisorId = advisors.size() == 1 ? advisors.get(0) : null;
+        if (advisors.isEmpty()) {
+            throw new IllegalArgumentException("You must have an assigned academic advisor before creating a ticket");
+        }
+        String advisorId = advisors.get(0);
         String id = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO advising_requests (id, student_id, advisor_id, request_type,
@@ -105,6 +108,7 @@ public class AssignmentRequestService {
         return jdbc.query("""
                 SELECT advisor_id FROM student_advisor_assignments
                 WHERE student_id = ? AND status = 'ACTIVE' AND end_date IS NULL
+                ORDER BY advisor_id
                 """, (result, row) -> result.getString(1), studentId.toString());
     }
 }

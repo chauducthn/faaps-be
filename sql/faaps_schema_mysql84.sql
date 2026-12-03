@@ -259,6 +259,7 @@ CREATE TABLE `study_plans` (
   `reviewed_by_user_id` char(36),
   `reviewed_at` timestamp,
   `review_notes` text,
+  `student_notes` text,
   `created_at` timestamp DEFAULT (CURRENT_TIMESTAMP),
   `updated_at` timestamp DEFAULT (CURRENT_TIMESTAMP)
 );

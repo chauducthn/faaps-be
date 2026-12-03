@@ -60,6 +60,16 @@ public class StudentPlanController {
     public CurriculumPlan submit(@AuthenticationPrincipal AuthSession student,
             @PathVariable UUID id) { return plans.submitCurriculum(student.id(), id); }
 
+    @PostMapping("/study-plans/submit-roadmap")
+    public CurriculumPlan submitRoadmap(@AuthenticationPrincipal AuthSession student,
+            @Valid @RequestBody SubmitRoadmapPlan request) {
+        List<RoadmapTermCourses> terms = request.terms() == null ? List.of()
+                : request.terms().stream()
+                        .map(t -> new RoadmapTermCourses(t.semesterCode(), t.courseIds())).toList();
+        return plans.submitRoadmap(student.id(), request.semesterCode(), request.planType(),
+                request.courseIds(), terms, request.comment());
+    }
+
     @GetMapping("/course-learning-plans")
     public List<CoursePlan> coursePlans(@AuthenticationPrincipal AuthSession student) {
         return plans.coursePlans(student.id());
@@ -87,6 +97,9 @@ public class StudentPlanController {
     }
 
     public record SaveStudyPlan(@NotNull UUID semesterId, String planType, @NotEmpty List<UUID> courseIds) {}
+    public record RoadmapTerm(@NotNull String semesterCode, @NotEmpty List<UUID> courseIds) {}
+    public record SubmitRoadmapPlan(String semesterCode, String planType, List<UUID> courseIds,
+            List<@Valid RoadmapTerm> terms, String comment) {}
     public record SaveCoursePlan(@NotNull UUID courseId, String learningGoal,
             @NotEmpty List<TaskInput> tasks) {}
     public record TaskProgress(boolean completed) {}

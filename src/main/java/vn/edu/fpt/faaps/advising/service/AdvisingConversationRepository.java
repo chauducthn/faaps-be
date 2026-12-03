@@ -70,27 +70,44 @@ class AdvisingConversationRepository {
         return new Viewer(actorId, groupId, participated);
     }
 
+    private static final String ASSIGNED_ADVISOR_PREDICATE = """
+            (r.advisor_id=? OR EXISTS (
+                SELECT 1 FROM student_advisor_assignments saa
+                WHERE saa.student_id=r.student_id AND saa.advisor_id=?
+                  AND saa.status='ACTIVE' AND saa.end_date IS NULL
+            ))
+            """;
+
     List<Request> findAll(UUID actorId, boolean advisor, Viewer viewer) {
-        String where = advisor ? "" : " WHERE r.student_id=?";
-        Object[] args = advisor ? new Object[0] : new Object[] { actorId.toString() };
+        String id = actorId.toString();
+        String where = advisor ? " WHERE " + ASSIGNED_ADVISOR_PREDICATE : " WHERE r.student_id=?";
+        Object[] args = advisor ? new Object[] { id, id } : new Object[] { id };
         try {
             return jdbc.query(ENRICHED_SELECT + where + ORDER, (rs, row) -> AdvisingRequestMapper.enriched(rs, viewer), args);
         } catch (BadSqlGrammarException ex) {
-            log.debug("Falling back to advising_requests list query without major groups: {}", ex.getMessage());
-            return jdbc.query(BASIC_SELECT + where + ORDER, (rs, row) -> AdvisingRequestMapper.basic(rs, viewer), args);
+            log.debug("Falling back to basic advising_requests list query: {}", ex.getMessage());
+            String basicWhere = advisor ? " WHERE r.advisor_id=?" : " WHERE r.student_id=?";
+            return jdbc.query(BASIC_SELECT + basicWhere + ORDER,
+                    (rs, row) -> AdvisingRequestMapper.basic(rs, viewer), id);
         }
     }
 
     Request findOne(UUID actorId, boolean advisor, UUID requestId, Viewer viewer) {
-        String where = advisor ? " WHERE r.id=?" : " WHERE r.id=? AND r.student_id=?";
-        Object[] args = advisor ? new Object[] { requestId.toString() }
-                : new Object[] { requestId.toString(), actorId.toString() };
+        String id = actorId.toString();
+        String where = advisor
+                ? " WHERE r.id=? AND " + ASSIGNED_ADVISOR_PREDICATE
+                : " WHERE r.id=? AND r.student_id=?";
+        Object[] args = advisor
+                ? new Object[] { requestId.toString(), id, id }
+                : new Object[] { requestId.toString(), id };
         List<Request> rows;
         try {
             rows = jdbc.query(ENRICHED_SELECT + where, (rs, row) -> AdvisingRequestMapper.enriched(rs, viewer), args);
         } catch (BadSqlGrammarException ex) {
-            log.debug("Falling back to advising_requests detail query without major groups: {}", ex.getMessage());
-            rows = jdbc.query(BASIC_SELECT + where, (rs, row) -> AdvisingRequestMapper.basic(rs, viewer), args);
+            log.debug("Falling back to basic advising_requests detail query: {}", ex.getMessage());
+            String basicWhere = advisor ? " WHERE r.id=? AND r.advisor_id=?" : " WHERE r.id=? AND r.student_id=?";
+            rows = jdbc.query(BASIC_SELECT + basicWhere, (rs, row) -> AdvisingRequestMapper.basic(rs, viewer),
+                    requestId.toString(), id);
         }
         return rows.stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Advising request not found"));

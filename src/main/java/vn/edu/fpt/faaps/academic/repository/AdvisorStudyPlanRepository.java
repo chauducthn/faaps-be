@@ -99,12 +99,16 @@ public class AdvisorStudyPlanRepository {
                 """, decision, advisorId.toString(), comment, planId.toString());
     }
 
-    public void notifyStudent(UUID studentId, UUID planId, String decision) {
+    public void notifyStudent(UUID studentId, UUID planId, String decision, String comment) {
+        String statusText = decision.toLowerCase().replace('_', ' ');
+        String noteSuffix = comment != null && !comment.isBlank()
+                ? " Advisor feedback: " + (comment.length() > 160 ? comment.substring(0, 160) + "..." : comment)
+                : "";
         jdbc.update("""
                 INSERT INTO notifications(id,recipient_user_id,notification_type,title,message,action_url,is_read)
-                VALUES (?,?,'PLAN_STATUS','Study plan reviewed',?, '/student/plans',FALSE)
+                VALUES (?,?,'PLAN_STATUS','Study plan reviewed',?, '/student/study-journey',FALSE)
                 """, UUID.randomUUID().toString(), studentId.toString(),
-                "Your study plan was " + decision.toLowerCase().replace('_', ' ') + ".");
+                "Your study plan was " + statusText + "." + noteSuffix);
     }
 
     private void validatePage(int page, int size) {
