@@ -1,9 +1,11 @@
 package vn.edu.fpt.faaps.academic.controller;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -22,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportHistoryItem;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportPreview;
+import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportRowPage;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRecordItem;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRecordPage;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceRule;
@@ -70,9 +73,37 @@ public class AdminAttendanceController {
         return attendance.previewImport(file);
     }
 
+    @GetMapping("/imports/{id}/rows")
+    public AttendanceImportRowPage listImportRows(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "ALL") String filter,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return attendance.listImportRows(id, filter, page, size);
+    }
+
+    @GetMapping(value = "/imports/{id}/errors.csv", produces = "text/csv")
+    public ResponseEntity<byte[]> importErrorsCsv(@PathVariable UUID id) {
+        // The BOM lets Excel open the Vietnamese text as UTF-8.
+        byte[] body = ("\uFEFF" + attendance.importErrorsCsv(id)).getBytes(StandardCharsets.UTF_8);
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"attendance-errors.csv\"")
+                .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+                .body(body);
+    }
+
     @PostMapping("/imports/{id}/confirm")
     public AttendanceImportHistoryItem confirmImport(@PathVariable UUID id) {
         return attendance.confirmImport(id);
+    }
+
+    public record BulkDeleteImportsRequest(List<UUID> ids) {
+    }
+
+    @PostMapping("/imports/bulk-delete")
+    public Map<String, Object> bulkDeleteImports(@RequestBody BulkDeleteImportsRequest request) {
+        int deleted = attendance.deleteImports(request == null ? null : request.ids());
+        return Map.of("success", true, "deletedCount", deleted);
     }
 
     @GetMapping("/imports")

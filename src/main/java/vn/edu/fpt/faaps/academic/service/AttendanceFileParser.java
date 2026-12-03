@@ -1,19 +1,37 @@
 package vn.edu.fpt.faaps.academic.service;
 
+import java.io.ByteArrayInputStream;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import javax.xml.parsers.ParserConfigurationException;
+import org.apache.poi.UnsupportedFileFormatException;
+import org.apache.poi.openxml4j.exceptions.InvalidFormatException;
+import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
+import org.apache.poi.openxml4j.opc.OPCPackage;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.apache.poi.ss.util.CellReference;
+import org.apache.poi.util.XMLHelper;
+import org.apache.poi.xssf.eventusermodel.ReadOnlySharedStringsTable;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
+import org.apache.poi.xssf.model.StylesTable;
+import org.apache.poi.xssf.usermodel.XSSFComment;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.XMLReader;
 
 final class AttendanceFileParser {
     private AttendanceFileParser() {
@@ -117,7 +135,101 @@ final class AttendanceFileParser {
         return cells.toArray(new String[0]);
     }
 
+    /**
+     * Reads the first sheet. An .xlsx is streamed (SAX) rather than loaded as a whole workbook: a semester's
+     * attendance file has tens of thousands of rows, and building every row and cell object first cost seconds
+     * and hundreds of megabytes. Anything that is not an .xlsx (an old .xls) still goes through the workbook API.
+     */
     private static List<String[]> readExcelLines(InputStream in) throws IOException {
+        byte[] bytes = in.readAllBytes();
+        try (OPCPackage pkg = OPCPackage.open(new ByteArrayInputStream(bytes))) {
+            return readXlsxStreaming(pkg);
+        } catch (UnsupportedFileFormatException | InvalidFormatException notXlsx) {
+            return readWorkbookLines(new ByteArrayInputStream(bytes));
+        }
+    }
+
+    private static List<String[]> readXlsxStreaming(OPCPackage pkg) throws IOException {
+        List<String[]> rows = new ArrayList<>();
+        try {
+            XSSFReader reader = new XSSFReader(pkg);
+            ReadOnlySharedStringsTable strings = new ReadOnlySharedStringsTable(pkg);
+            StylesTable styles;
+            try {
+                styles = reader.getStylesTable();
+            } catch (Exception missing) {
+                styles = null;
+            }
+            if (styles == null) {
+                // Minimal writers omit styles.xml; the handler needs a table to format numbers.
+                styles = new StylesTable();
+            }
+            XSSFReader.SheetIterator sheets = (XSSFReader.SheetIterator) reader.getSheetsData();
+            if (!sheets.hasNext()) {
+                return rows;
+            }
+            try (InputStream sheet = sheets.next()) {
+                XMLReader parser = XMLHelper.newXMLReader();
+                parser.setContentHandler(new XSSFSheetXMLHandler(
+                        styles, null, strings, new RowCollector(rows), new DataFormatter(), false));
+                parser.parse(new InputSource(sheet));
+            }
+        } catch (OpenXML4JException | SAXException | ParserConfigurationException e) {
+            throw new IllegalArgumentException("The Excel file could not be read.", e);
+        }
+        return rows;
+    }
+
+    /** Collects each row's cell text by column, keeping blank rows so line numbers match the sheet. */
+    private static final class RowCollector implements XSSFSheetXMLHandler.SheetContentsHandler {
+        private final List<String[]> rows;
+        private String[] current;
+
+        RowCollector(List<String[]> rows) {
+            this.rows = rows;
+        }
+
+        @Override
+        public void startRow(int rowNum) {
+            while (rows.size() < rowNum) {
+                rows.add(new String[0]);
+            }
+            current = new String[5];
+        }
+
+        @Override
+        public void endRow(int rowNum) {
+            for (int c = 0; c < current.length; c++) {
+                if (current[c] == null) {
+                    current[c] = "";
+                }
+            }
+            rows.add(current);
+        }
+
+        @Override
+        public void cell(String cellReference, String formattedValue, XSSFComment comment) {
+            int col = cellReference == null ? firstEmpty() : new CellReference(cellReference).getCol();
+            if (col < 0) {
+                return;
+            }
+            if (col >= current.length) {
+                current = Arrays.copyOf(current, col + 1);
+            }
+            current[col] = formattedValue == null ? "" : formattedValue.strip();
+        }
+
+        private int firstEmpty() {
+            for (int c = 0; c < current.length; c++) {
+                if (current[c] == null) {
+                    return c;
+                }
+            }
+            return current.length;
+        }
+    }
+
+    private static List<String[]> readWorkbookLines(InputStream in) throws IOException {
         List<String[]> rows = new ArrayList<>();
         try (Workbook wb = WorkbookFactory.create(in)) {
             Sheet sheet = wb.getSheetAt(0);

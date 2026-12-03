@@ -55,9 +55,25 @@ public class AdminAttendanceService {
         return importProcessor.previewImport(file);
     }
 
+    /** One page of a preview's rows; filter is ALL, ERROR, OK, WARNING or FAIL. */
+    public AttendanceImportRowPage listImportRows(UUID importId, String filter, int page, int size) {
+        return importProcessor.listRows(importId, filter, page, size);
+    }
+
+    /** The preview's invalid rows as CSV, with the reason in the last column. */
+    public String importErrorsCsv(UUID importId) {
+        return importProcessor.errorsCsv(importId);
+    }
+
     @Transactional
     public AttendanceImportHistoryItem confirmImport(UUID importId) {
         return importProcessor.confirmImport(importId);
+    }
+
+    /** Deletes the given imports and their stored rows; student attendance records are kept. */
+    @Transactional
+    public int deleteImports(List<UUID> ids) {
+        return importProcessor.deleteImports(ids);
     }
 
     public List<AttendanceImportHistoryItem> listImports() {
@@ -115,8 +131,18 @@ public class AdminAttendanceService {
             Integer totalSessions, Integer absentSessions, String error, String result) {
     }
 
-    public record AttendanceImportPreview(String importId, String fileName, List<AttendanceImportRow> rows,
-            int validRows, int errorRows) {
+    /**
+     * What a preview holds, without all its rows: a file can have tens of thousands, so they are read a page at a
+     * time with {@link #listImportRows}. {@code rows} is the first page of {@code rowsFilter}: the rows with an
+     * error when there are any (they are what the admin must look at), otherwise every row.
+     */
+    public record AttendanceImportPreview(String importId, String fileName, int totalRows, int validRows,
+            int errorRows, int okRows, int warningRows, int failRows, String rowsFilter,
+            List<AttendanceImportRow> rows) {
+    }
+
+    public record AttendanceImportRowPage(List<AttendanceImportRow> items, int page, int pageSize,
+            long totalItems, int totalPages) {
     }
 
     public record AttendanceImportHistoryItem(String id, String fileName, int rowCount,
