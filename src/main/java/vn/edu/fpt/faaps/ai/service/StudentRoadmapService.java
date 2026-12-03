@@ -339,6 +339,10 @@ class StudentRoadmapService {
         if (input == null) {
             throw new IllegalArgumentException("A custom roadmap is required");
         }
+        if (input.targetGpa() != null && (input.targetGpa() < 0.0 || input.targetGpa() > 10.0)) {
+            throw new IllegalArgumentException("targetGpa must be between 0.00 and 10.00");
+        }
+        Map<String, Double> customScores = validateCourseTargetScores(input.courseTargetScores());
         String basedOn = StudentRoadmapVersionStore.normalizeKind(input.basedOn());
         StudentRoadmapVersionStore.Version base = versions.find(studentId, basedOn);
         if (base == null) {
@@ -362,15 +366,77 @@ class StudentRoadmapService {
         satisfied.addAll(state.inProgressCourseIds());
         StudentRoadmapArranger.Result arranged = StudentRoadmapArranger.arrange(base.roadmap(), wanted, Map.of(),
                 Map.of(), store.openCourses(state), satisfied, defaultMaxCredits(), StudentRoadmapArranger.Mode.KEEP);
+        List<RoadmapSemesterDto> customSemesters = applyCourseTargetScores(arranged.semesters(), customScores);
+        var goalCheck = applyCustomTargetGpa(arranged.goalCheck(), input.targetGpa(), state, customSemesters);
         StudyRoadmapDto roadmap = new StudyRoadmapDto(UUID.randomUUID().toString(), studentId.toString(),
                 "My Study Roadmap", "Your own arrangement, edited from the " + origin.toLowerCase(Locale.ROOT)
-                + " version.", LocalDateTime.now().format(ISO_DT), "CUSTOM", null, arranged.semesters().size(),
-                arranged.semesters().stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
-                arranged.semesters(), arranged.goalCheck(), arranged.notes(), base.roadmap().studyMethods());
+                + " version.", LocalDateTime.now().format(ISO_DT), "CUSTOM", null, customSemesters.size(),
+                customSemesters.stream().mapToInt(RoadmapSemesterDto::totalCredits).sum(),
+                customSemesters, goalCheck, arranged.notes(), base.roadmap().studyMethods());
         // Keep the AI study guides of the version it was edited from.
         roadmap = withGuides(scored(studentId, roadmap), guidesOf(base.roadmap()));
         putVersion(studentId, StudentRoadmapVersionStore.CUSTOM, roadmap, origin, true);
         return roadmap;
+    }
+
+    private static Map<String, Double> validateCourseTargetScores(Map<String, Double> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Double> out = new HashMap<>();
+        for (Map.Entry<String, Double> entry : raw.entrySet()) {
+            if (entry.getKey() == null || entry.getKey().isBlank() || entry.getValue() == null) {
+                continue;
+            }
+            double score = entry.getValue();
+            if (Double.isNaN(score) || score < 0.0 || score > 10.0) {
+                throw new IllegalArgumentException("Course target score must be between 0.0 and 10.0");
+            }
+            out.put(entry.getKey().strip(), Math.round(score * 10.0) / 10.0);
+        }
+        return out;
+    }
+
+    private static List<RoadmapSemesterDto> applyCourseTargetScores(
+            List<RoadmapSemesterDto> semesters, Map<String, Double> customScores) {
+        if (customScores.isEmpty()) {
+            return semesters.stream()
+                    .map(t -> new RoadmapSemesterDto(t.semesterNumber(), t.semesterCode(), t.title(),
+                            t.totalCredits(), t.status(),
+                            t.courses().stream().map(c -> c.withScores(null, c.expectedScore())).toList(),
+                            t.note(), t.studyMethod(), t.targetGpa(), t.projectedCumulativeGpa(), t.semesterLabel()))
+                    .toList();
+        }
+        return semesters.stream()
+                .map(t -> new RoadmapSemesterDto(t.semesterNumber(), t.semesterCode(), t.title(),
+                        t.totalCredits(), t.status(),
+                        t.courses().stream()
+                                .map(c -> c.withScores(customScores.get(c.courseId()), c.expectedScore()))
+                                .toList(),
+                        t.note(), t.studyMethod(), t.targetGpa(), t.projectedCumulativeGpa(), t.semesterLabel()))
+                .toList();
+    }
+
+    private static vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapGoalCheckDto applyCustomTargetGpa(
+            vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapGoalCheckDto base, Double customTargetGpa,
+            StudentAcademicState state, List<RoadmapSemesterDto> semesters) {
+        if (customTargetGpa == null) {
+            return base;
+        }
+        int remaining = semesters.stream().mapToInt(RoadmapSemesterDto::totalCredits).sum();
+        Double required = StudentRoadmapPlanner.requiredAverage(
+                state.currentGpa(), state.passedCredits(), remaining, customTargetGpa);
+        if (base != null) {
+            return new vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapGoalCheckDto(
+                    base.startTerm(), base.targetGraduationTerm(), base.projectedGraduationTerm(), base.onTrack(),
+                    base.remainingCredits(), base.recommendedCreditsPerTerm(), base.currentGpa(), customTargetGpa,
+                    required, base.retakeCount());
+        }
+        String start = semesters.isEmpty() ? null : semesters.get(0).semesterCode();
+        String projected = semesters.isEmpty() ? null : semesters.get(semesters.size() - 1).semesterCode();
+        int perTerm = semesters.isEmpty() ? 0 : (int) Math.ceil((double) remaining / semesters.size());
+        return new vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapGoalCheckDto(
+                start, null, projected, null, remaining, perTerm, state.currentGpa(), customTargetGpa, required, 0);
     }
 
     /** What moving some courses would give, without saving anything; applied later with {@link #saveCustom}. */

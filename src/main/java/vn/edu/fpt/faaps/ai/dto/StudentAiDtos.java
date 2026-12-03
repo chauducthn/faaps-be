@@ -1,8 +1,10 @@
 package vn.edu.fpt.faaps.ai.dto;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonCreator;
 import jakarta.validation.constraints.NotBlank;
 import java.util.List;
+import java.util.Map;
 
 public class StudentAiDtos {
 
@@ -348,7 +350,22 @@ public class StudentAiDtos {
     public record CustomRoadmapTermDto(String semesterCode, List<String> courseIds) {}
 
     /** The student's own arrangement, started from the SYSTEM or the AI version. */
-    public record SaveCustomRoadmapDto(String basedOn, List<CustomRoadmapTermDto> terms) {}
+    public record SaveCustomRoadmapDto(
+            String basedOn,
+            List<CustomRoadmapTermDto> terms,
+            Double targetGpa,
+            Map<String, Double> courseTargetScores) {
+        @JsonCreator
+        public SaveCustomRoadmapDto {}
+
+        public SaveCustomRoadmapDto(String basedOn, List<CustomRoadmapTermDto> terms) {
+            this(basedOn, terms, null, null);
+        }
+
+        public SaveCustomRoadmapDto(String basedOn, List<CustomRoadmapTermDto> terms, Double targetGpa) {
+            this(basedOn, terms, targetGpa, null);
+        }
+    }
 
     public record SelectRoadmapVersionDto(String kind) {}
 }

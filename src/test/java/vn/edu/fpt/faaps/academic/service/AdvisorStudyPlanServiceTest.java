@@ -46,7 +46,7 @@ class AdvisorStudyPlanServiceTest {
         StudentPlanService planService = mock(StudentPlanService.class);
         when(planService.curriculumPlan(any(), any())).thenReturn(new CurriculumPlan(
                 new PlanHeader(plan.toString(), semester, "FA2026", 1, "APPROVED", "REGULAR", 15,
-                        null, null, advisor.toString(), null, "Looks good", null), List.of(), List.of()));
+                        null, null, advisor.toString(), null, "Looks good", null, null), List.of(), List.of()));
         service = new AdvisorStudyPlanService(new AdvisorStudyPlanRepository(jdbc), planService);
     }
 

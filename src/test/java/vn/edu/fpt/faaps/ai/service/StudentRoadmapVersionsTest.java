@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,6 +107,54 @@ class StudentRoadmapVersionsTest {
         assertEquals("CUSTOM", versions.activeKind());
         assertEquals("SYSTEM", versions.customBasedOn());
         assertEquals("My Study Roadmap", service.getRoadmap(studentId).title());
+    }
+
+    @Test
+    void customRoadmapPersistsCustomTargetGpaAndRejectsOutOfRange() {
+        StudyRoadmapDto system = service.generateRoadmap(studentId, new GenerateRoadmapDto(null, 20));
+        List<CustomRoadmapTermDto> terms = system.semesters().stream()
+                .map(s -> new CustomRoadmapTermDto(s.semesterCode(), s.courses().stream().map(c -> c.courseId()).toList()))
+                .toList();
+
+        StudyRoadmapDto custom = service.saveCustomRoadmap(studentId, new SaveCustomRoadmapDto("SYSTEM", terms, 8.6));
+        assertEquals(8.6, custom.goalCheck().targetGpa());
+
+        String firstCourseId = system.semesters().get(0).courses().get(0).courseId();
+        StudyRoadmapDto withCourseScore = service.saveCustomRoadmap(
+                studentId, new SaveCustomRoadmapDto("SYSTEM", terms, 8.6, Map.of(firstCourseId, 9.2)));
+        assertEquals(9.2, withCourseScore.semesters().get(0).courses().get(0).targetScore());
+        assertEquals(9.2, service.roadmapVersions(studentId).custom().semesters().get(0).courses().get(0).targetScore());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.saveCustomRoadmap(studentId, new SaveCustomRoadmapDto("SYSTEM", terms, 10.5)));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.saveCustomRoadmap(studentId, new SaveCustomRoadmapDto("SYSTEM", terms, -0.1)));
+        assertThrows(IllegalArgumentException.class,
+                () -> service.saveCustomRoadmap(
+                        studentId, new SaveCustomRoadmapDto("SYSTEM", terms, 8.0, Map.of(firstCourseId, 11.0))));
+    }
+
+    @Test
+    void saveCustomRoadmapDtoDeserializesFromJson() throws Exception {
+        String json = """
+                {
+                  "basedOn": "SYSTEM",
+                  "terms": [{"semesterCode": "SP2027", "courseIds": ["c1"]}],
+                  "targetGpa": 8.4,
+                  "courseTargetScores": {"c1": 8.8}
+                }
+                """;
+        var mapper2 = new com.fasterxml.jackson.databind.ObjectMapper();
+        SaveCustomRoadmapDto parsed2 = mapper2.readValue(json, SaveCustomRoadmapDto.class);
+        assertEquals("SYSTEM", parsed2.basedOn());
+        assertEquals(8.4, parsed2.targetGpa());
+        assertEquals(8.8, parsed2.courseTargetScores().get("c1"));
+
+        var mapper3 = tools.jackson.databind.json.JsonMapper.builder().build();
+        SaveCustomRoadmapDto parsed3 = mapper3.readValue(json, SaveCustomRoadmapDto.class);
+        assertEquals("SYSTEM", parsed3.basedOn());
+        assertEquals(8.4, parsed3.targetGpa());
+        assertEquals(8.8, parsed3.courseTargetScores().get("c1"));
     }
 
     @Test

@@ -3,28 +3,38 @@ package vn.edu.fpt.faaps.academic.service;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.academic.dto.StudentPlanDtos.*;
+import vn.edu.fpt.faaps.notification.service.AdminNotificationPublisher;
 
 @Service
 public class StudentPlanService {
     private final JdbcTemplate jdbc;
     private final CourseLearningPlanService courseLearningPlans;
     private final StudentPlanPrerequisiteValidator prerequisiteValidator;
+    private final StudyPlanSubmissionHelper submissionHelper;
 
-    public StudentPlanService(JdbcTemplate jdbc, CourseLearningPlanService courseLearningPlans) {
+    @Autowired
+    public StudentPlanService(JdbcTemplate jdbc, CourseLearningPlanService courseLearningPlans,
+            AdminNotificationPublisher notifications) {
         this.jdbc = jdbc;
         this.courseLearningPlans = courseLearningPlans;
         this.prerequisiteValidator = new StudentPlanPrerequisiteValidator(jdbc);
+        this.submissionHelper = new StudyPlanSubmissionHelper(jdbc, notifications);
+    }
+
+    public StudentPlanService(JdbcTemplate jdbc, CourseLearningPlanService courseLearningPlans) {
+        this(jdbc, courseLearningPlans, null);
     }
 
     public List<Semester> semesters() {
@@ -42,6 +52,7 @@ public class StudentPlanService {
     }
 
     public CurriculumPlan curriculumPlan(UUID studentId, UUID planId) {
+        String studentNotes = submissionHelper.readStudentNotes(planId.toString());
         PlanHeader h = jdbc.query("""
                 SELECT p.id, p.semester_id, sem.code, p.version, p.status, p.plan_type, p.total_credits_planned,
                        p.previous_plan_id, p.submitted_at, p.reviewed_by_user_id, p.reviewed_at,
@@ -52,7 +63,7 @@ public class StudentPlanService {
                 rs.getString("code"), rs.getInt("version"), rs.getString("status"), rs.getString("plan_type"),
                 rs.getInt("total_credits_planned"), rs.getString("previous_plan_id"),
                 time(rs, "submitted_at"), rs.getString("reviewed_by_user_id"),
-                time(rs, "reviewed_at"), rs.getString("review_notes"),
+                time(rs, "reviewed_at"), rs.getString("review_notes"), studentNotes,
                 rs.getTimestamp("created_at").toLocalDateTime()), planId.toString(), studentId.toString())
                 .stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Plan not found"));
@@ -79,53 +90,57 @@ public class StudentPlanService {
 
     @Transactional
     public CurriculumPlan saveCurriculum(UUID studentId, UUID semesterId, String planType, List<UUID> courseIds) {
-        if (courseIds == null || courseIds.isEmpty() || courseIds.size() > 50
-                || courseIds.stream().anyMatch(Objects::isNull)
-                || new HashSet<>(courseIds).size() != courseIds.size()) {
-            throw new IllegalArgumentException("Choose 1 to 50 distinct courses");
-        }
+        return saveCurriculum(studentId, semesterId, planType, courseIds, true);
+    }
+
+    private CurriculumPlan saveCurriculum(UUID studentId, UUID semesterId, String planType,
+            List<UUID> courseIds, boolean strictCurriculum) {
+        prerequisiteValidator.validateCourseIdsList(courseIds);
         lockStudent(studentId);
-        List<String> semester = jdbc.query(
-                "SELECT id FROM semesters WHERE id = ?", (rs, row) -> rs.getString(1), semesterId.toString());
-        if (semester.isEmpty()) {
+        if (jdbc.query("SELECT id FROM semesters WHERE id = ?", (rs, r) -> rs.getString(1), semesterId.toString()).isEmpty()) {
             throw new IllegalArgumentException("Semester not found");
         }
         String type = planType == null || planType.isBlank() ? "REGULAR" : planType;
         if (!Set.of("REGULAR", "MAKEUP", "ACCELERATED", "REDUCED").contains(type)) {
             throw new IllegalArgumentException("Invalid plan type");
         }
-        prerequisiteValidator.validateCurriculumMembership(curriculumId(studentId), courseIds);
+        String currId = curriculumId(studentId);
+        if (strictCurriculum) prerequisiteValidator.validateCurriculumMembership(currId, courseIds);
+        else prerequisiteValidator.validateCoursesExist(courseIds);
         return insertPlanVersion(studentId, semesterId, type, courseIds);
     }
 
     @Transactional
     public CurriculumPlan submitCurriculum(UUID studentId, UUID planId) {
-        CurriculumPlan plan = curriculumPlan(studentId, planId);
-        if (!plan.issues().isEmpty()) {
-            throw new IllegalArgumentException("Resolve plan issues before submitting");
-        }
+        curriculumPlan(studentId, planId);
         Integer current = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM study_plans WHERE id = ? AND is_current = TRUE",
                 Integer.class, planId.toString());
-        if (current == null || current == 0) {
-            throw new IllegalArgumentException("Only the current version can be submitted");
-        }
+        if (current == null || current == 0) throw new IllegalArgumentException("Only the current version can be submitted");
         jdbc.update("UPDATE study_plans SET status = 'SUBMITTED', submitted_at = CURRENT_TIMESTAMP WHERE id = ?",
                 planId.toString());
-        return curriculumPlan(studentId, planId);
+        CurriculumPlan submitted = curriculumPlan(studentId, planId);
+        submissionHelper.notifyAssignedAdvisor(studentId, submitted.header().semesterCode(),
+                submitted.courses().size(), submitted.header().totalCredits(), submitted.header().studentNotes());
+        return submitted;
     }
 
-    public List<CoursePlan> coursePlans(UUID studentId) {
-        return courseLearningPlans.list(studentId);
+    @Transactional
+    public CurriculumPlan submitRoadmap(UUID studentId, String semesterCode, String planType,
+            List<UUID> courseIds, List<RoadmapTermCourses> terms, String comment) {
+        var normalized = submissionHelper.normalizeRoadmap(semesterCode, courseIds, terms);
+        UUID semesterId = submissionHelper.resolveOrCreateSemester(normalized.anchorSemesterCode());
+        CurriculumPlan draft = saveCurriculum(studentId, semesterId, planType, normalized.courseIds(), false);
+        submissionHelper.finalizeRoadmapSubmission(draft.header().id(), normalized.courseTerms(), comment);
+        CurriculumPlan submitted = curriculumPlan(studentId, UUID.fromString(draft.header().id()));
+        submissionHelper.notifyAssignedAdvisor(studentId, normalized.termLabel(),
+                submitted.courses().size(), submitted.header().totalCredits(), comment);
+        return submitted;
     }
 
-    public CoursePlan coursePlan(UUID studentId, UUID planId) {
-        return courseLearningPlans.get(studentId, planId);
-    }
-
-    public List<CoursePlan> courseVersions(UUID studentId, UUID planId) {
-        return courseLearningPlans.versions(studentId, planId);
-    }
+    public List<CoursePlan> coursePlans(UUID studentId) { return courseLearningPlans.list(studentId); }
+    public CoursePlan coursePlan(UUID studentId, UUID planId) { return courseLearningPlans.get(studentId, planId); }
+    public List<CoursePlan> courseVersions(UUID studentId, UUID planId) { return courseLearningPlans.versions(studentId, planId); }
 
     @Transactional
     public CoursePlan saveCourse(UUID studentId, UUID courseId, String goal, List<TaskInput> tasks) {
@@ -140,27 +155,26 @@ public class StudentPlanService {
         Integer nextVersion = jdbc.queryForObject("""
                 SELECT COALESCE(MAX(version), 0) + 1 FROM study_plans WHERE student_id = ? AND semester_id = ?
                 """, Integer.class, studentId.toString(), semesterId.toString());
+        Map<UUID, Integer> courseCredits = new LinkedHashMap<>();
         int credits = 0;
-        for (UUID id : courseIds) {
-            credits += jdbc.queryForObject("SELECT credits FROM courses WHERE id = ?", Integer.class, id.toString());
+        for (UUID cid : courseIds) {
+            int cr = jdbc.queryForObject("SELECT credits FROM courses WHERE id = ?", Integer.class, cid.toString());
+            courseCredits.put(cid, cr);
+            credits += cr;
         }
         String id = UUID.randomUUID().toString();
-        if (!previous.isEmpty()) {
-            jdbc.update("UPDATE study_plans SET is_current = FALSE WHERE id = ?", previous.get(0));
-        }
+        if (!previous.isEmpty()) jdbc.update("UPDATE study_plans SET is_current = FALSE WHERE id = ?", previous.get(0));
         jdbc.update("""
                 INSERT INTO study_plans(id, student_id, semester_id, version, is_current, previous_plan_id,
                                         plan_type, total_credits_planned, status)
                 VALUES (?, ?, ?, ?, TRUE, ?, ?, ?, 'DRAFT')
                 """, id, studentId.toString(), semesterId.toString(), nextVersion,
                 previous.isEmpty() ? null : previous.get(0), type, credits);
-        for (UUID courseId : courseIds) {
-            Integer courseCredits = jdbc.queryForObject(
-                    "SELECT credits FROM courses WHERE id = ?", Integer.class, courseId.toString());
+        for (Map.Entry<UUID, Integer> entry : courseCredits.entrySet()) {
             jdbc.update("""
                     INSERT INTO study_plan_courses(id, study_plan_id, course_id, planned_credits, priority)
                     VALUES (?, ?, ?, ?, 'MEDIUM')
-                    """, UUID.randomUUID().toString(), id, courseId.toString(), courseCredits);
+                    """, UUID.randomUUID().toString(), id, entry.getKey().toString(), entry.getValue());
         }
         return curriculumPlan(studentId, UUID.fromString(id));
     }

@@ -127,13 +127,16 @@ final class StudentRoadmapScoring {
         }
         Double afterCurrent = runCredits == 0 ? null : round2(runPoints / runCredits);
 
+        boolean keepCustomTargets = "CUSTOM".equalsIgnoreCase(roadmap.modelName());
         List<RoadmapSemesterDto> terms = new ArrayList<>();
         for (RoadmapSemesterDto term : roadmap.semesters()) {
             List<RoadmapCourseDto> courses = new ArrayList<>();
             double termPoints = 0;
             int termCredits = 0;
             for (RoadmapCourseDto c : term.courses()) {
-                Double t = targets.get(c.courseId());
+                Double t = (keepCustomTargets && c.targetScore() != null)
+                        ? round1(c.targetScore())
+                        : targets.get(c.courseId());
                 Item item = items.stream().filter(i -> i.id().equals(c.courseId())).findFirst().orElse(null);
                 RoadmapCourseDto scoredCourse = c.withScores(t, item == null ? null : round1(item.expected()));
                 courses.add(withPersonalTip(scoredCourse, habits));
