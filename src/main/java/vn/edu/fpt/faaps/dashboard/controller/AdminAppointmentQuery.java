@@ -18,7 +18,7 @@ final class AdminAppointmentQuery {
 
     private static final Logger log = LoggerFactory.getLogger(AdminAppointmentQuery.class);
     private static final List<String> VALID_STATUSES = List.of(
-            "PENDING", "ACCEPTED", "REJECTED", "SCHEDULED", "IN_PROGRESS", "COMPLETED", "CANCELLED", "NO_SHOW");
+            "PENDING", "ACCEPTED", "REJECTED", "SCHEDULED", "IN_PROGRESS", "AWAITING_REPORT", "EXPIRED", "COMPLETED", "CANCELLED", "NO_SHOW");
     private static final String FROM_CLAUSE =
             " FROM advising_sessions session"
                     + " JOIN users student ON student.id = session.student_id"

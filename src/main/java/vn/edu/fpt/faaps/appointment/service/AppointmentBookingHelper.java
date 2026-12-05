@@ -35,6 +35,26 @@ class AppointmentBookingHelper {
         this.frontendUrl = frontendUrl.replaceAll("/$", "");
     }
 
+    /** The slot must sit inside one of the advisor's active weekly availability windows. */
+    private void requireWithinAvailability(String advisorId, LocalDateTime start, LocalDateTime end) {
+        int isoDay = start.getDayOfWeek().getValue();
+        if (!start.toLocalDate().equals(end.toLocalDate())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The advisor is not available at that time");
+        }
+        java.util.List<java.util.Map<String, Object>> windows = jdbc.queryForList("""
+                SELECT start_time, end_time FROM advisor_availability
+                WHERE advisor_id = ? AND is_active = TRUE AND (day_of_week = ? OR day_of_week = ?)
+                """, advisorId, java.time.DayOfWeek.of(isoDay).name(), String.valueOf(isoDay));
+        java.time.LocalTime from = start.toLocalTime();
+        java.time.LocalTime to = end.toLocalTime();
+        boolean inside = windows.stream().anyMatch(w ->
+                !from.isBefore(java.time.LocalTime.parse(String.valueOf(w.get("start_time"))))
+                        && !to.isAfter(java.time.LocalTime.parse(String.valueOf(w.get("end_time")))));
+        if (!inside) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The advisor is not available at that time");
+        }
+    }
+
     BookedAppointmentDto bookAppointment(UUID studentId, BookAppointmentDto input) {
         String mode = input.consultationMode() == null ? "" : input.consultationMode().strip().toUpperCase();
         if (!java.util.Set.of("CHAT", "MEET", "OFFLINE").contains(mode)) {
@@ -78,6 +98,8 @@ class AppointmentBookingHelper {
         }
         */
 
+        requireWithinAvailability(advisorId.toString(), start, end);
+
         Integer conflict = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM advising_sessions
                 WHERE (advisor_id = ? OR student_id = ?)
@@ -116,9 +138,12 @@ class AppointmentBookingHelper {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Cannot reschedule a closed appointment");
         }
         if (current.studentId().equals(actorId.toString())) {
+            if (!AppointmentChangeWindow.STUDENT_CANCELLABLE_STATUS.equals(current.status())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Confirmed appointments can no longer be rescheduled by the student");
+            }
             AppointmentChangeWindow.requireStudentMayChange(current.startTime(), "rescheduled");
         }
-
         LocalDateTime newStart = parseDateTime(input.startTime());
         LocalDateTime newEnd = (input.endTime() != null && !input.endTime().isBlank())
                 ? parseDateTime(input.endTime())
@@ -130,6 +155,8 @@ class AppointmentBookingHelper {
         if (newStart.isBefore(AppointmentChangeWindow.earliestBookableStart())) {
             throw new IllegalArgumentException("Appointments must be rescheduled at least 30 minutes in advance");
         }
+
+        requireWithinAvailability(current.advisorId(), newStart, newEnd);
 
         Integer conflict = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM advising_sessions

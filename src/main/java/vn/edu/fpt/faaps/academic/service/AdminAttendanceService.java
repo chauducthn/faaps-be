@@ -80,6 +80,12 @@ public class AdminAttendanceService {
         return importProcessor.listImports();
     }
 
+    /** Deletes the given student attendance records. Their imports and history are kept. */
+    @Transactional
+    public int deleteRecords(List<UUID> ids) {
+        return recordQuery.deleteRecords(ids);
+    }
+
     public AttendanceRecordPage listRecords(String search, String semester, String result, int page, int size) {
         return recordQuery.listRecords(search, semester, result, page, size);
     }

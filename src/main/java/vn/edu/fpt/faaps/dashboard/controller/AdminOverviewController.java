@@ -102,6 +102,36 @@ public class AdminOverviewController {
             throw new IllegalArgumentException("status must be SCHEDULED, COMPLETED, CANCELLED, or NO_SHOW");
         }
         String note = body.note() == null || body.note().isBlank() ? null : body.note().strip();
+
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status, scheduled_at, student_id, advisor_id FROM advising_sessions WHERE id = ?", id.toString());
+        if (rows.isEmpty()) {
+            throw new NotFound();
+        }
+        Map<String, Object> row = rows.get(0);
+        String current = String.valueOf(row.get("status"));
+        java.sql.Timestamp scheduledAt = (java.sql.Timestamp) row.get("scheduled_at");
+        boolean started = scheduledAt != null && !scheduledAt.toLocalDateTime().isAfter(LocalDateTime.now());
+
+        List<String> open = List.of("PENDING", "ACCEPTED", "SCHEDULED", "IN_PROGRESS", "AWAITING_REPORT");
+        List<String> allowedFrom = switch (next) {
+            case "SCHEDULED" -> List.of("PENDING", "ACCEPTED");
+            case "CANCELLED" -> open;
+            default -> List.of("ACCEPTED", "SCHEDULED", "IN_PROGRESS", "AWAITING_REPORT");
+        };
+        if (!allowedFrom.contains(current)) {
+            throw new IllegalStateException("An appointment that is " + current + " cannot be changed to " + next);
+        }
+        if ("CANCELLED".equals(next) && note == null) {
+            throw new IllegalArgumentException("A reason is required to cancel an appointment");
+        }
+        if ("COMPLETED".equals(next) && note == null) {
+            throw new IllegalArgumentException("A consultation summary is required to complete an appointment");
+        }
+        if (("COMPLETED".equals(next) || "NO_SHOW".equals(next)) && !started) {
+            throw new IllegalStateException("The appointment has not started yet");
+        }
+
         int updated = jdbc.update("""
                 UPDATE advising_sessions
                 SET status = ?, summary = COALESCE(?, summary), updated_at = CURRENT_TIMESTAMP
@@ -109,6 +139,14 @@ public class AdminOverviewController {
                 """, next, note, id.toString());
         if (updated == 0) {
             throw new NotFound();
+        }
+        String message = "An administrator changed your appointment to " + next.replace('_', ' ').toLowerCase()
+                + (note == null ? "." : ": " + note);
+        for (String column : List.of("student_id", "advisor_id")) {
+            jdbc.update("""
+                    INSERT INTO notifications (id, recipient_user_id, notification_type, title, message, is_read)
+                    VALUES (?, ?, 'APPOINTMENT', 'Appointment updated by admin', ?, FALSE)
+                    """, UUID.randomUUID().toString(), String.valueOf(row.get(column)), message);
         }
         return appointmentQuery.findById(id).orElseThrow(NotFound::new);
     }
@@ -119,7 +157,7 @@ public class AdminOverviewController {
     public Map<String, Long> appointmentSummary() {
         return Map.of(
                 "total", jdbc.queryForObject("SELECT COUNT(*) FROM advising_sessions", Long.class),
-                "scheduled", statusCount("SCHEDULED"),
+                "scheduled", statusCount("SCHEDULED") + statusCount("ACCEPTED"),
                 "completed", statusCount("COMPLETED"),
                 "cancelled", statusCount("CANCELLED"),
                 "noShow", statusCount("NO_SHOW"));
@@ -138,6 +176,11 @@ public class AdminOverviewController {
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> invalid(IllegalArgumentException exception) {
         return ResponseEntity.badRequest().body(ApiError.of("INVALID_REQUEST", exception.getMessage()));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiError> conflict(IllegalStateException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiError.of("CONFLICT", exception.getMessage()));
     }
 
     @ExceptionHandler(NotFound.class)
