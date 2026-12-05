@@ -18,13 +18,17 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceChangeNotification;
 import vn.edu.fpt.faaps.academic.service.AdminAttendanceService.AttendanceImportRow;
+import vn.edu.fpt.faaps.infrastructure.mail.EmailService;
 
 final class AttendanceDeltaUpdater {
     private static final Logger log = LoggerFactory.getLogger(AttendanceDeltaUpdater.class);
 
     private final JdbcTemplate jdbc;
 
-    AttendanceDeltaUpdater(JdbcTemplate jdbc) {
+    private final EmailService emailService;
+
+    AttendanceDeltaUpdater(JdbcTemplate jdbc, EmailService emailService) {
+        this.emailService = emailService;
         this.jdbc = jdbc;
     }
 
@@ -39,7 +43,8 @@ final class AttendanceDeltaUpdater {
      * Row by row this took several queries per row, which a semester's file (tens of thousands of rows) cannot
      * afford.
      */
-    List<AttendanceChangeNotification> applyAttendanceRows(List<AttendanceImportRow> rows) {
+    List<AttendanceChangeNotification> applyAttendanceRows(List<AttendanceImportRow> rows,
+            java.util.function.Function<String, AdminAttendanceService.AttendanceRule> ruleOf) {
         AttendanceRefs refs = AttendanceRefs.load(jdbc);
         List<ResolvedRow> resolved = new ArrayList<>(rows.size());
         Set<String> semesterIds = new LinkedHashSet<>();
@@ -83,7 +88,9 @@ final class AttendanceDeltaUpdater {
                     existing.put(key, new ExistingAttendance(prev.id(), row.absentSessions(), newAbsentRate));
                 }
             }
-            if (newAbsentRate.compareTo(oldAbsentRate) > 0) {
+            // Only a student who has reached the warning point (or failed) and missed more is warned.
+            boolean warnable = "WARNING".equals(row.result()) || "FAIL".equals(row.result());
+            if (warnable && newAbsentRate.compareTo(oldAbsentRate) > 0) {
                 increased.add(item);
                 rates.put(item, new BigDecimal[] { oldAbsentRate, newAbsentRate });
             }
@@ -102,6 +109,7 @@ final class AttendanceDeltaUpdater {
                 WHERE id = ?
                 """, updates);
 
+        increased = withoutAlreadySent(increased);
         if (increased.isEmpty()) {
             return List.of();
         }
@@ -113,9 +121,39 @@ final class AttendanceDeltaUpdater {
             BigDecimal[] rate = rates.get(item);
             changes.add(new AttendanceChangeNotification(
                     item.studentId(), emails.get(item.studentId()), row.studentCode(), row.courseCode(),
-                    row.semesterCode(), row.absentSessions(), row.totalSessions(), rate[0], rate[1], row.result()));
+                    row.semesterCode(), row.absentSessions(), row.totalSessions(), rate[0], rate[1], row.result(),
+                    ruleOf.apply(row.courseCode()).warnAbsentSessions(),
+                    AdminAttendanceService.maxAbsentSessions(ruleOf.apply(row.courseCode()))));
         }
         return changes;
+    }
+
+    /**
+     * One mail per absence level: a student is warned once for each number of absences in a course and semester,
+     * however often the file is imported again. The levels already warned about are kept in attendance_warning_sent.
+     */
+    private List<ResolvedRow> withoutAlreadySent(List<ResolvedRow> rows) {
+        List<ResolvedRow> fresh = new ArrayList<>();
+        List<Object[]> marks = new ArrayList<>();
+        for (ResolvedRow item : rows) {
+            AttendanceImportRow row = item.row();
+            Integer seen = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM attendance_warning_sent
+                    WHERE student_id = ? AND course_id = ? AND semester_id = ? AND absent_sessions = ?
+                    """, Integer.class, item.studentId(), item.courseId(), item.semesterId(), row.absentSessions());
+            if (seen != null && seen > 0) {
+                continue;
+            }
+            fresh.add(item);
+            marks.add(new Object[] { item.studentId(), item.courseId(), item.semesterId(), row.absentSessions(),
+                    row.result() });
+        }
+        batch("""
+                INSERT IGNORE INTO attendance_warning_sent
+                (student_id, course_id, semester_id, absent_sessions, level, sent_at)
+                VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """, marks);
+        return fresh;
     }
 
     private Map<String, ExistingAttendance> loadExisting(Set<String> semesterIds) {
@@ -209,7 +247,14 @@ final class AttendanceDeltaUpdater {
     }
 
     private void dispatchAttendanceChangedEmail(AttendanceChangeNotification notification) {
-        log.debug("Attendance alert ready for {} ({})", notification.studentCode(), notification.courseCode());
+        if (emailService == null || notification.email() == null || notification.email().isBlank()) {
+            log.debug("Attendance alert not emailed for {} ({})", notification.studentCode(),
+                    notification.courseCode());
+            return;
+        }
+        emailService.sendAttendanceWarning(notification.email(), notification.studentCode(),
+                notification.courseCode(), notification.semesterCode(), notification.absentSessions(),
+                notification.totalSessions(), notification.warnAt(), notification.maxAbsent());
     }
 
     private record ExistingAttendance(String id, int absentSessions, BigDecimal absentRate) {
