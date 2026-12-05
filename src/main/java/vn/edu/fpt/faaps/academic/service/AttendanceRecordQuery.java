@@ -39,6 +39,22 @@ final class AttendanceRecordQuery {
         this.schema = schema;
     }
 
+    int deleteRecords(List<java.util.UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new IllegalArgumentException("Select at least one record to delete.");
+        }
+        if (ids.size() > 500) {
+            throw new IllegalArgumentException("Delete at most 500 records at a time.");
+        }
+        schema.ensureSchema();
+        List<String> distinct = ids.stream().filter(java.util.Objects::nonNull).map(java.util.UUID::toString).distinct().toList();
+        if (distinct.isEmpty()) {
+            throw new IllegalArgumentException("Select at least one record to delete.");
+        }
+        String placeholders = String.join(", ", java.util.Collections.nCopies(distinct.size(), "?"));
+        return jdbc.update("DELETE FROM student_course_attendance WHERE id IN (" + placeholders + ")", distinct.toArray());
+    }
+
     AttendanceRecordPage listRecords(String search, String semester, String result, int page, int size) {
         schema.ensureSchema();
         int safePage = Math.max(0, page);

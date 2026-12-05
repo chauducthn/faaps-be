@@ -45,6 +45,23 @@ public class AppointmentChatService {
         return presence.snapshotFor(sessionId, role);
     }
 
+    /** Read-only transcript for an administrator; only CHAT appointments have one. */
+    public List<Message> messagesForAdmin(UUID sessionId) {
+        List<String> modes = jdbc.queryForList("SELECT consultation_mode FROM advising_sessions WHERE id=?",
+                String.class, sessionId.toString());
+        if (modes.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Appointment not found");
+        if (!"CHAT".equalsIgnoreCase(modes.get(0))) return List.of();
+        return jdbc.query("""
+                SELECT m.id,m.session_id,m.sender_user_id,m.sender_role,m.invoked_by_user_id,m.content,m.created_at,
+                       u.full_name AS sender_name, u.avatar_url AS sender_avatar_url
+                FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
+                WHERE m.session_id=? ORDER BY m.created_at ASC LIMIT 500
+                """, (rs, row) -> new Message(rs.getString("id"), rs.getString("session_id"),
+                rs.getString("sender_user_id"), rs.getString("sender_role"), rs.getString("sender_name"),
+                rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),
+                rs.getTimestamp("created_at").toInstant().toString()), sessionId.toString());
+    }
+
     public List<Message> messages(UUID sessionId, UUID actor, String role) {
         Session session = participant(sessionId, actor, role);
         requireChat(session);

@@ -111,6 +111,12 @@ public class AdminAttendanceController {
         return attendance.listImports();
     }
 
+    @PostMapping("/records/bulk-delete")
+    public Map<String, Object> bulkDeleteRecords(@RequestBody BulkDeleteImportsRequest request) {
+        int deleted = attendance.deleteRecords(request == null ? null : request.ids());
+        return Map.of("success", true, "deletedCount", deleted);
+    }
+
     @GetMapping("/records")
     public AttendanceRecordPage listRecords(
             @RequestParam(required = false) String search,

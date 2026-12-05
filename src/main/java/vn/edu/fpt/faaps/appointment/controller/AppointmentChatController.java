@@ -24,6 +24,13 @@ public class AppointmentChatController {
     @GetMapping
     public List<Message> messages(@PathVariable UUID id, @PathVariable String role,
             @AuthenticationPrincipal AuthSession user) {
+        if ("admin".equalsIgnoreCase(role)) {
+            if (!"ADMIN".equalsIgnoreCase(user.role())) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.FORBIDDEN, "Only administrators can read this transcript");
+            }
+            return chat.messagesForAdmin(id);
+        }
         return chat.messages(id, user.id(), role);
     }
 
