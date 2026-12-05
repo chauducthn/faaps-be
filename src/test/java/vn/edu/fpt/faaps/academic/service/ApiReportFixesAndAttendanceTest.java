@@ -161,9 +161,9 @@ class ApiReportFixesAndAttendanceTest {
         assertEquals(121, preview.totalRows());
         assertEquals(120, preview.validRows());
         assertEquals(1, preview.errorRows());
-        // absent 0..5 with 20 sessions, 80% and warn at 3: 0,1,2 OK; 3,4 WARNING; 5 FAIL.
-        assertEquals(60, preview.okRows());
-        assertEquals(40, preview.warningRows());
+        // absent 0..5 with 20 sessions, 80% and warn at 2: 0,1 OK; 2,3,4 WARNING; 5 FAIL.
+        assertEquals(40, preview.okRows());
+        assertEquals(60, preview.warningRows());
         assertEquals(20, preview.failRows());
         assertEquals("ERROR", preview.rowsFilter());
         assertEquals(1, preview.rows().size());
@@ -179,7 +179,7 @@ class ApiReportFixesAndAttendanceTest {
         var lastPage = attendance.listImportRows(importId, "ALL", 2, 50);
         assertEquals(21, lastPage.items().size());
         assertEquals(20, attendance.listImportRows(importId, "fail", 0, 50).totalItems());
-        assertEquals(40, attendance.listImportRows(importId, "WARNING", 0, 50).totalItems());
+        assertEquals(60, attendance.listImportRows(importId, "WARNING", 0, 50).totalItems());
         assertThrows(IllegalArgumentException.class, () -> attendance.listImportRows(importId, "DROP TABLE", 0, 50));
 
         String csv = attendance.importErrorsCsv(importId);

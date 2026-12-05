@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import vn.edu.fpt.faaps.infrastructure.mail.EmailService;
 
 @Service
 public class AdminAttendanceService {
@@ -20,9 +22,14 @@ public class AdminAttendanceService {
     private final AttendanceRecordQuery recordQuery;
 
     public AdminAttendanceService(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    @Autowired
+    public AdminAttendanceService(JdbcTemplate jdbc, EmailService emailService) {
         AttendanceSchemaInitializer schema = new AttendanceSchemaInitializer(jdbc);
         this.configStore = new AttendanceConfigStore(jdbc, schema);
-        AttendanceDeltaUpdater deltaUpdater = new AttendanceDeltaUpdater(jdbc);
+        AttendanceDeltaUpdater deltaUpdater = new AttendanceDeltaUpdater(jdbc, emailService);
         this.importProcessor = new AttendanceImportProcessor(jdbc, schema, configStore, deltaUpdater);
         this.recordQuery = new AttendanceRecordQuery(jdbc, schema);
     }
@@ -112,6 +119,15 @@ public class AdminAttendanceService {
         }
     }
 
+    /**
+     * The warning point that goes with a rule: half of the absences the rule allows, rounded up, at least 1.
+     * 20 sessions at 80% allow 4 absences, so the warning starts at 2; 10 sessions allow 2, so it starts at 1.
+     */
+    public static int defaultWarnAbsentSessions(int totalSessions, int minAttendancePercent) {
+        int max = (int) Math.floor((totalSessions * (100.0 - minAttendancePercent)) / 100.0);
+        return Math.max(1, (int) Math.ceil(max / 2.0));
+    }
+
     public static int maxAbsentSessions(AttendanceRule rule) {
         return (int) Math.floor((rule.totalSessions() * (100.0 - rule.minAttendancePercent())) / 100.0);
     }
@@ -157,7 +173,7 @@ public class AdminAttendanceService {
 
     public record AttendanceChangeNotification(String studentId, String email, String studentCode,
             String courseCode, String semesterCode, int absentSessions, int totalSessions,
-            BigDecimal oldAbsentRate, BigDecimal newAbsentRate, String result) {
+            BigDecimal oldAbsentRate, BigDecimal newAbsentRate, String result, int warnAt, int maxAbsent) {
     }
 
     public record AttendanceRecordItem(String id, String studentId, String studentCode, String studentName,
