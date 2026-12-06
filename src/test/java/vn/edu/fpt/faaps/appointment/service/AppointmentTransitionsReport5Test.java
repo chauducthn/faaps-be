@@ -151,6 +151,16 @@ class AppointmentTransitionsReport5Test {
     }
 
     @Test
+    @DisplayName("BR-13 [Abnormal]: Accepting MEET with non-https manual link is refused (e8b601c)")
+    void acceptMeetWithNonHttpsManualLinkIsRefused() {
+        UUID id = insertPending("MEET");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
+                statusHelper.updateAppointmentStatus(
+                        id, advisorId, new UpdateAppointmentStatusDto("ACCEPTED", null, null, "http://meet.google.com/abc-defg-hij", null)));
+        assertTrue(ex.getMessage().contains("https://"));
+    }
+
+    @Test
     @DisplayName("BR-15 [Abnormal]: Marking appointment COMPLETED without consultationSummary is refused")
     void completeAppointmentWithoutSummaryIsRefused() {
         UUID id = insertPending("CHAT");
