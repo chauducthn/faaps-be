@@ -22,6 +22,7 @@ final class AttendanceImportProcessor {
     private final JdbcTemplate jdbc;
     private final AttendanceSchemaInitializer schema;
     private final AttendanceDeltaUpdater deltaUpdater;
+    private final AttendanceConfigStore configStore;
     private final AttendanceImportPreviewHelper previewHelper;
 
     AttendanceImportProcessor(JdbcTemplate jdbc, AttendanceSchemaInitializer schema,
@@ -29,6 +30,7 @@ final class AttendanceImportProcessor {
         this.jdbc = jdbc;
         this.schema = schema;
         this.deltaUpdater = deltaUpdater;
+        this.configStore = configStore;
         this.previewHelper = new AttendanceImportPreviewHelper(jdbc, schema, configStore);
     }
 
@@ -38,6 +40,13 @@ final class AttendanceImportProcessor {
 
     AdminAttendanceService.AttendanceImportRowPage listRows(UUID importId, String filter, int page, int size) {
         return previewHelper.listRows(importId, filter, page, size);
+    }
+
+    /** Looks up the condition of a course by its code: its own override, or the default. */
+    private java.util.function.Function<String, AdminAttendanceService.AttendanceRule> ruleLookup() {
+        AdminAttendanceService.AttendanceRule defaultRule = configStore.getDefaultRule();
+        List<AdminAttendanceService.CourseAttendanceOverride> overrides = configStore.listOverrides();
+        return code -> AttendanceConfigStore.ruleForCourse(code, defaultRule, overrides);
     }
 
     String errorsCsv(UUID importId) {
@@ -64,7 +73,7 @@ final class AttendanceImportProcessor {
                 failCount++;
             }
         }
-        List<AttendanceChangeNotification> pendingNotifications = deltaUpdater.applyAttendanceRows(validRows);
+        List<AttendanceChangeNotification> pendingNotifications = deltaUpdater.applyAttendanceRows(validRows, ruleLookup());
 
         LocalDateTime confirmedAt = LocalDateTime.now();
         jdbc.update("""
