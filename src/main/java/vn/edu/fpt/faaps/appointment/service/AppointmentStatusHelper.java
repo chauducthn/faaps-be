@@ -43,6 +43,14 @@ class AppointmentStatusHelper {
                 ? body.consultationSummary().strip() : null;
         String reason = body.reason() != null && !body.reason().isBlank()
                 ? body.reason().strip() : null;
+        if (body.meetingLink() != null && !body.meetingLink().isBlank()) {
+            String link = body.meetingLink().strip();
+            if (!isHttpsUrl(link) || link.length() > 500) {
+                throw new IllegalArgumentException("meetingLink must be an https:// URL of at most 500 characters");
+            }
+            body = new UpdateAppointmentStatusDto(body.status(), body.reason(), body.consultationSummary(),
+                    link, body.location());
+        }
         if ("ACCEPTED".equals(status)) {
             List<String> modes = jdbc.query("""
                     SELECT COALESCE(consultation_mode, 'MEET') FROM advising_sessions
@@ -216,6 +224,15 @@ class AppointmentStatusHelper {
                     sessionId);
         } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
             log.debug("Legacy appointment database has no report tables: {}", ex.getMessage());
+        }
+    }
+
+    private static boolean isHttpsUrl(String value) {
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (java.net.URISyntaxException ex) {
+            return false;
         }
     }
 }
