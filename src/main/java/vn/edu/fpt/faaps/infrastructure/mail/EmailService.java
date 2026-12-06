@@ -145,6 +145,53 @@ public class EmailService {
         sendHtmlEmail(toEmail, mailSubject, html);
     }
 
+    /**
+     * Attendance mail, one per absence level and worded by how far the student is: the warning point, still
+     * some absences left, or beyond the allowed absences (the course is at risk of failing).
+     */
+    @Async
+    public void sendAttendanceWarning(String toEmail, String studentCode, String courseCode, String semesterCode,
+            int absent, int total, int warnAt, int maxAbsent) {
+        String course = HtmlUtils.htmlEscape(courseCode == null ? "" : courseCode.toUpperCase(java.util.Locale.ROOT));
+        String semester = HtmlUtils.htmlEscape(
+                semesterCode == null ? "" : semesterCode.toUpperCase(java.util.Locale.ROOT));
+        String title;
+        String subject;
+        String lead;
+        String color = "#f26f21";
+        if (absent > maxAbsent) {
+            title = "Đã vượt quá số buổi được vắng";
+            subject = "[FAAPS] Nguy cơ không đạt điểm danh môn " + course;
+            lead = "Bạn đã vắng <strong>" + absent + "</strong> buổi, vượt quá số buổi được vắng tối đa (" + maxAbsent
+                    + " buổi). <strong>Bạn có nguy cơ rớt môn vì không đủ điều kiện điểm danh.</strong> "
+                    + "Hãy liên hệ cố vấn học tập càng sớm càng tốt.";
+            color = "#dc2626";
+        } else if (absent > warnAt) {
+            int left = maxAbsent - absent;
+            title = "Còn " + left + " buổi được vắng";
+            subject = "[FAAPS] Môn " + course + ": còn " + left + " buổi được vắng";
+            lead = "Bạn đã vắng <strong>" + absent + "</strong> buổi. Bạn chỉ còn <strong>" + left
+                    + " buổi</strong> được vắng; nếu vắng thêm quá số này, bạn sẽ không đạt điều kiện điểm danh.";
+        } else {
+            title = "Cảnh báo vắng học";
+            subject = "[FAAPS] Cảnh báo vắng học môn " + course;
+            lead = "Bạn đã vắng <strong>" + absent + "</strong> buổi, đạt mức cảnh báo (từ 50% số buổi được vắng tối đa"
+                    + ", tối đa " + maxAbsent + " buổi). Hãy đi học đầy đủ các buổi còn lại.";
+        }
+        String html = """
+                <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#1f2937;line-height:1.6">
+                  <h2 style="color:%s;margin-bottom:12px">%s</h2>
+                  <p>Xin chào <strong>%s</strong>,</p>
+                  <p>%s</p>
+                  <p>Môn <strong>%s</strong> (học kỳ %s): đã vắng <strong>%d/%d</strong> buổi.</p>
+                  <p style="font-size:13px;color:#6b7280">Vui lòng liên hệ cố vấn học tập nếu cần hỗ trợ.</p>
+                </div>
+                """.formatted(color, title, HtmlUtils.htmlEscape(displayName(studentCode)), lead, course, semester,
+                absent, total);
+        sendHtmlEmail(toEmail, subject, html);
+    }
+
+
     @Async
     public void sendHtmlEmail(String toEmail, String subject, String htmlBody) {
         if (toEmail == null || toEmail.isBlank()) {

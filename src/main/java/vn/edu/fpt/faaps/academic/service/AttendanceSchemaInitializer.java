@@ -38,7 +38,7 @@ final class AttendanceSchemaInitializer {
                     singleton_id INT PRIMARY KEY,
                     total_sessions INT NOT NULL DEFAULT 20,
                     min_attendance_percent INT NOT NULL DEFAULT 80,
-                    warn_absent_sessions INT NOT NULL DEFAULT 3,
+                    warn_absent_sessions INT NOT NULL DEFAULT 2,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """);
@@ -93,6 +93,17 @@ final class AttendanceSchemaInitializer {
                     UNIQUE (student_id, course_id, semester_id)
                 )
                 """);
+        jdbc.execute("""
+                CREATE TABLE IF NOT EXISTS attendance_warning_sent (
+                    student_id CHAR(36) NOT NULL,
+                    course_id CHAR(36) NOT NULL,
+                    semester_id CHAR(36) NOT NULL,
+                    absent_sessions INT NOT NULL,
+                    level VARCHAR(20) NOT NULL,
+                    sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (student_id, course_id, semester_id, absent_sessions)
+                )
+                """);
     }
 
     private void seedDefaultConfig() {
@@ -102,7 +113,7 @@ final class AttendanceSchemaInitializer {
             jdbc.update("""
                     INSERT INTO attendance_default_config
                     (singleton_id, total_sessions, min_attendance_percent, warn_absent_sessions, updated_at)
-                    VALUES (1, 20, 80, 3, CURRENT_TIMESTAMP)
+                    VALUES (1, 20, 80, 2, CURRENT_TIMESTAMP)
                     """);
         }
     }

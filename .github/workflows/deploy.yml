@@ -1,41 +1,76 @@
-name: Deploy Backend to EC2
+name: Deploy Backend to AWS
+
+# Builds the Spring Boot jar, uploads it to S3 and asks the EC2 host (through
+# SSM Run Command, no SSH) to run /opt/faaps/bin/deploy.sh backend.
+#
+# AWS access uses GitHub OIDC: no access keys are stored in this repository.
+# Optional repository variables (Settings > Secrets and variables > Actions >
+# Variables) override the defaults below:
+#   AWS_DEPLOY_ROLE_ARN  arn:aws:iam::815802019553:role/faaps-github-deploy
+#   FAAPS_BUCKET         faaps-deploy-815802019553
+#   FAAPS_INSTANCE_ID    i-0eb98a06b7e6fef4a
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-1
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to EC2 via SSH
-        uses: appleboy/ssh-action@v1.2.0
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
         with:
-          host: ${{ vars.EC2_HOST || '56.10.8.193' }}
-          username: ${{ vars.EC2_USER || 'ubuntu' }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script_stop: true
-          script: |
-            echo "=== Pulling latest changes from Git ==="
-            cd /home/ubuntu/faaps-be
-            git pull origin main
+          distribution: temurin
+          java-version: '21'
+          cache: maven
 
-            echo "=== Building application with Maven ==="
-            mvn clean package -DskipTests
+      - name: Build jar
+        run: mvn -B clean package -DskipTests
 
-            echo "=== Restarting Spring Boot Service ==="
-            sudo systemctl restart faaps-backend.service
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::815802019553:role/faaps-github-deploy' }}
+          aws-region: ${{ env.AWS_REGION }}
 
-            echo "=== Checking Service Status ==="
-            sudo systemctl is-active --quiet faaps-backend.service && echo "Backend is ACTIVE!" || (sudo journalctl -u faaps-backend.service -n 30 --no-pager && exit 1)
-            for attempt in $(seq 1 30); do
-              if curl -fs -o /dev/null --max-time 3 http://localhost:8080/api/health; then
-                echo "Health check PASSED!"
-                exit 0
-              fi
-              sleep 2
-            done
-            sudo journalctl -u faaps-backend.service -n 30 --no-pager
-            exit 1
+      - name: Upload jar to S3
+        run: |
+          JAR=$(ls target/faaps-api-*.jar | grep -v original | head -1)
+          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET || 'faaps-deploy-815802019553' }}/releases/backend/${GITHUB_SHA}.jar"
+          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET || 'faaps-deploy-815802019553' }}/releases/backend/app.jar"
+
+      - name: Deploy on EC2 via SSM
+        run: |
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" \
+            --document-name AWS-RunShellScript \
+            --comment "faaps-be ${GITHUB_SHA::7}" \
+            --parameters 'commands=["/opt/faaps/bin/deploy.sh backend"],executionTimeout=["1200"]' \
+            --query Command.CommandId --output text)
+          echo "SSM command $CMD_ID"
+          for i in $(seq 1 120); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" \
+              --instance-id "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in
+              Success|Failed|Cancelled|TimedOut|Cancelling) break ;;
+            esac
+            sleep 10
+          done
+          aws ssm get-command-invocation --command-id "$CMD_ID" \
+            --instance-id "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" \
+            --query '[StandardOutputContent,StandardErrorContent]' --output text
+          echo "Status: $STATUS"
+          [ "$STATUS" = Success ]

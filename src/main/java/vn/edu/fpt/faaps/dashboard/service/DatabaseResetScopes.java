@@ -24,7 +24,7 @@ public final class DatabaseResetScopes {
                     "Attendance & Overrides",
                     "Clears imported attendance sheets, student attendance records, and per-course overrides.",
                     List.of("student_course_attendance", "attendance_import_rows", "attendance_imports",
-                            "course_attendance_configs"),
+                            "course_attendance_configs", "attendance_warning_sent"),
                     "Keeps default 80% rule, courses, students, and semesters.",
                     false),
             new ScopeSpec(
@@ -65,7 +65,7 @@ public final class DatabaseResetScopes {
                     List.of("course_learning_tasks", "course_learning_plans", "study_plan_courses", "study_plans",
                             "student_transcript_import_rows", "student_transcript_imports", "student_course_records",
                             "semester_summaries", "student_requirement_status", "graduation_checks",
-                            "student_course_attendance"),
+                            "student_course_attendance", "attendance_warning_sent"),
                     "Keeps student/advisor accounts, majors, cohorts, and courses.",
                     false),
             new ScopeSpec(
@@ -78,7 +78,7 @@ public final class DatabaseResetScopes {
                             "course_learning_tasks", "course_learning_plans", "study_plan_courses", "study_plans",
                             "student_transcript_import_rows", "student_transcript_imports", "student_course_records",
                             "semester_summaries", "student_requirement_status", "graduation_checks",
-                            "student_course_attendance", "ai_reported_messages", "ai_response_reports",
+                            "student_course_attendance", "attendance_warning_sent", "ai_reported_messages", "ai_response_reports",
                             "ai_message_sources", "course_recommendations", "ai_usage_logs", "ai_messages",
                             "ai_conversations", "students", "advisors", "password_reset_tokens",
                             "audit_logs", "error_logs"),
@@ -90,7 +90,7 @@ public final class DatabaseResetScopes {
                     "Clears course catalog, prerequisites, curriculum course links, and course-linked student records.",
                     List.of("course_learning_tasks", "course_learning_plans", "study_plan_courses",
                             "student_transcript_import_rows", "student_course_records", "course_recommendations",
-                            "student_course_attendance", "course_attendance_configs", "student_requirement_status",
+                            "student_course_attendance", "attendance_warning_sent", "course_attendance_configs", "student_requirement_status",
                             "graduation_requirements", "curriculum_courses", "course_prerequisites", "courses"),
                     "Keeps all users, majors, cohorts, semesters, categories, rules, and AI configs.",
                     false),
@@ -179,7 +179,7 @@ public final class DatabaseResetScopes {
         }
 
         if ("ATTENDANCE".equals(spec.id()) && existingTables.contains("attendance_default_config")) {
-            jdbc.update("UPDATE `attendance_default_config` SET total_sessions = 20, min_attendance_percent = 80, warn_absent_sessions = 3");
+            jdbc.update("UPDATE `attendance_default_config` SET total_sessions = 20, min_attendance_percent = 80, warn_absent_sessions = 2");
         }
 
         return new long[] {clearedTables, deletedRows};
