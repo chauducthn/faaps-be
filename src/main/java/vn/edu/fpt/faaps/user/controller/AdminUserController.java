@@ -72,7 +72,7 @@ public class AdminUserController {
                 request.role(), request.email(), request.fullName(), request.phone(),
                 request.studentCode(), request.advisorCode(), request.curriculumVersionId(),
                 request.enrollmentSemesterId(), request.expectedGraduationSemesterId(),
-                request.currentSemester(), request.maxAdvisees()));
+                request.currentSemester(), request.maxAdvisees()), request.majorGroupId());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -87,7 +87,7 @@ public class AdminUserController {
     public Detail role(@PathVariable UUID id, @Valid @RequestBody ChangeRoleRequest request) {
         return users.changeRole(id, new ChangeRole(request.role(), request.email(), request.studentCode(),
                 request.advisorCode(), request.curriculumVersionId(), request.enrollmentSemesterId(),
-                request.maxAdvisees()));
+                request.maxAdvisees()), request.majorGroupId());
     }
 
     @PostMapping("/role")
@@ -156,7 +156,8 @@ public class AdminUserController {
 
     public record ChangeRoleRequest(@NotBlank String role, @Email @Size(max = 255) String email,
             @Size(max = 50) String studentCode, @Size(max = 50) String advisorCode,
-            UUID curriculumVersionId, UUID enrollmentSemesterId, @Positive Integer maxAdvisees) {
+            UUID curriculumVersionId, UUID enrollmentSemesterId, @Positive Integer maxAdvisees,
+            UUID majorGroupId) {
     }
 
     public record BulkRoleRequest(@NotBlank String role, @NotEmpty List<BulkRoleItem> items) {
@@ -176,6 +177,7 @@ public class AdminUserController {
             UUID enrollmentSemesterId,
             UUID expectedGraduationSemesterId,
             @Positive Integer currentSemester,
-            @Positive Integer maxAdvisees) {
+            @Positive Integer maxAdvisees,
+            UUID majorGroupId) {
     }
 }

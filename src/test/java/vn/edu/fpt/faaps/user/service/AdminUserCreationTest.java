@@ -148,4 +148,35 @@ class AdminUserCreationTest {
         assertThrows(IllegalArgumentException.class, () -> users.create(new CreateAccount(
                 "STUDENT", "student2@example.com", "New Student", null, "SE12345", null, null, null, null, null)));
     }
+
+    @Test
+    void createsAdvisorWithMajorGroup() {
+        addMajorGroupSchema();
+        UUID groupId = UUID.randomUUID();
+        jdbc.update("INSERT INTO major_groups (id, code, name) VALUES (?, 'BIT', 'Information Technology')",
+                groupId.toString());
+
+        Detail created = users.create(new CreateAccount(
+                "ADVISOR", "grouped.advisor@example.com", "Grouped Advisor", null,
+                null, null, null, null, null, null), groupId);
+
+        assertEquals(groupId.toString(), jdbc.queryForObject(
+                "SELECT major_group_id FROM advisors WHERE user_id = ?", String.class, created.id().toString()));
+    }
+
+    @Test
+    void rejectsUnknownMajorGroupWithoutCreatingTheAccount() {
+        addMajorGroupSchema();
+
+        assertThrows(IllegalArgumentException.class, () -> users.create(new CreateAccount(
+                "ADVISOR", "orphan.advisor@example.com", "Orphan Advisor", null,
+                null, null, null, null, null, null), UUID.randomUUID()));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE email = ?",
+                Integer.class, "orphan.advisor@example.com"));
+    }
+
+    private void addMajorGroupSchema() {
+        jdbc.execute("CREATE TABLE major_groups (id VARCHAR(36) PRIMARY KEY, code VARCHAR(20), name VARCHAR(255))");
+        jdbc.execute("ALTER TABLE advisors ADD COLUMN major_group_id VARCHAR(36)");
+    }
 }

@@ -85,6 +85,15 @@ public class AdminUserService {
         return detail(userId);
     }
 
+    /** Creates the account and, for an advisor, records the major group in the same transaction. */
+    @Transactional
+    public Detail create(CreateAccount input, UUID majorGroupId) {
+        requireMajorGroup(majorGroupId);
+        UUID userId = creationHelper.createAccount(input);
+        assignAdvisorMajorGroup(userId, majorGroupId);
+        return detail(userId);
+    }
+
     @Transactional
     public int changeStatus(List<UUID> userIds, String status, UUID actorId) {
         if (status == null || !List.of("ACTIVE", "SUSPENDED").contains(status)) {
@@ -119,6 +128,31 @@ public class AdminUserService {
     @Transactional
     public Detail changeRole(UUID userId, ChangeRole input) {
         return roles.change(userId, input);
+    }
+
+    /** Changes the role and, when the user is now an advisor, records the major group. */
+    @Transactional
+    public Detail changeRole(UUID userId, ChangeRole input, UUID majorGroupId) {
+        requireMajorGroup(majorGroupId);
+        roles.change(userId, input);
+        assignAdvisorMajorGroup(userId, majorGroupId);
+        return detail(userId);
+    }
+
+    private void requireMajorGroup(UUID majorGroupId) {
+        if (majorGroupId == null) return;
+        Integer found = jdbc.queryForObject("SELECT COUNT(*) FROM major_groups WHERE id = ?",
+                Integer.class, majorGroupId.toString());
+        if (found == null || found == 0) {
+            throw new IllegalArgumentException("Major group not found");
+        }
+    }
+
+    private void assignAdvisorMajorGroup(UUID userId, UUID majorGroupId) {
+        if (majorGroupId == null) return;
+        // Only advisors carry a major group; a student row simply matches nothing here.
+        jdbc.update("UPDATE advisors SET major_group_id = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                majorGroupId.toString(), userId.toString());
     }
 
     @Transactional
