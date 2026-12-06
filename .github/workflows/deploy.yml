@@ -4,7 +4,8 @@ name: Deploy Backend to AWS
 # SSM Run Command, no SSH) to run /opt/faaps/bin/deploy.sh backend.
 #
 # AWS access uses GitHub OIDC: no access keys are stored in this repository.
-# Repository variables (Settings > Secrets and variables > Actions > Variables):
+# Optional repository variables (Settings > Secrets and variables > Actions >
+# Variables) override the defaults below:
 #   AWS_DEPLOY_ROLE_ARN  arn:aws:iam::815802019553:role/faaps-github-deploy
 #   FAAPS_BUCKET         faaps-deploy-815802019553
 #   FAAPS_INSTANCE_ID    i-0eb98a06b7e6fef4a
@@ -42,19 +43,19 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::815802019553:role/faaps-github-deploy' }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Upload jar to S3
         run: |
           JAR=$(ls target/faaps-api-*.jar | grep -v original | head -1)
-          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET }}/releases/backend/${GITHUB_SHA}.jar"
-          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET }}/releases/backend/app.jar"
+          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET || 'faaps-deploy-815802019553' }}/releases/backend/${GITHUB_SHA}.jar"
+          aws s3 cp --no-progress "$JAR" "s3://${{ vars.FAAPS_BUCKET || 'faaps-deploy-815802019553' }}/releases/backend/app.jar"
 
       - name: Deploy on EC2 via SSM
         run: |
           CMD_ID=$(aws ssm send-command \
-            --instance-ids "${{ vars.FAAPS_INSTANCE_ID }}" \
+            --instance-ids "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" \
             --document-name AWS-RunShellScript \
             --comment "faaps-be ${GITHUB_SHA::7}" \
             --parameters 'commands=["/opt/faaps/bin/deploy.sh backend"],executionTimeout=["1200"]' \
@@ -62,14 +63,14 @@ jobs:
           echo "SSM command $CMD_ID"
           for i in $(seq 1 120); do
             STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" \
-              --instance-id "${{ vars.FAAPS_INSTANCE_ID }}" --query Status --output text 2>/dev/null || echo Pending)
+              --instance-id "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" --query Status --output text 2>/dev/null || echo Pending)
             case "$STATUS" in
               Success|Failed|Cancelled|TimedOut|Cancelling) break ;;
             esac
             sleep 10
           done
           aws ssm get-command-invocation --command-id "$CMD_ID" \
-            --instance-id "${{ vars.FAAPS_INSTANCE_ID }}" \
+            --instance-id "${{ vars.FAAPS_INSTANCE_ID || 'i-0eb98a06b7e6fef4a' }}" \
             --query '[StandardOutputContent,StandardErrorContent]' --output text
           echo "Status: $STATUS"
           [ "$STATUS" = Success ]
