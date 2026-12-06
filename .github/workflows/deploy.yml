@@ -45,7 +45,7 @@ jobs:
           | python3 -c 'import sys,json,base64
           t=json.load(sys.stdin)["value"].split(".")[1]; t+="="*(-len(t)%4)
           c=json.loads(base64.urlsafe_b64decode(t))
-          print(json.dumps({k:c.get(k) for k in ("sub","aud","iss","repository","repository_owner","ref")}, indent=1))'
+          print("::notice title=OIDC claims::"+json.dumps({k:c.get(k) for k in ("sub","aud","iss","repository","repository_owner","ref")}))'
 
       - name: Build jar
         run: mvn -B clean package -DskipTests
