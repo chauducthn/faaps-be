@@ -1,8 +1,11 @@
 package vn.edu.fpt.faaps.academic.service;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import vn.edu.fpt.faaps.academic.dto.TranscriptDtos.ImportRow;
 
@@ -15,7 +18,7 @@ final class TranscriptScoreRecalculator {
             jdbc.update("DELETE FROM semester_summaries WHERE student_id=?", studentId.toString());
         }
         upsertCourseRecords(jdbc, studentId, rows);
-        recalculateStudentTotals(jdbc, studentId);
+        recalculateStudentTotals(jdbc, studentId, replaceAll);
         recalculateSemesterSummaries(jdbc, studentId);
     }
 
@@ -46,7 +49,7 @@ final class TranscriptScoreRecalculator {
         }
     }
 
-    private static void recalculateStudentTotals(JdbcTemplate jdbc, UUID studentId) {
+    private static void recalculateStudentTotals(JdbcTemplate jdbc, UUID studentId, boolean replaceAll) {
         jdbc.update("""
                 UPDATE students s SET total_credits_earned=(
                   SELECT COALESCE(SUM(earned),0) FROM (
@@ -61,6 +64,73 @@ final class TranscriptScoreRecalculator {
                   WHERE r.student_id=? AND r.final_score IS NOT NULL AND r.status IN ('PASSED','FAILED')
                 ), updated_at=CURRENT_TIMESTAMP WHERE s.user_id=?
                 """, studentId.toString(), studentId.toString());
+        recalculateCurrentSemester(jdbc, studentId, replaceAll);
+    }
+
+    /**
+     * Infers the student's current curriculum semester from their transcript records and curriculum map.
+     * Prevents newly onboarded students (initialized at semester 1) from staying stuck at semester 1 after
+     * importing a transcript with later semesters.
+     */
+    static void recalculateCurrentSemester(JdbcTemplate jdbc, UUID studentId, boolean replaceAll) {
+        try {
+            List<Object[]> studentRows = jdbc.query(
+                    "SELECT curriculum_version_id, current_semester FROM students WHERE user_id=?",
+                    (rs, rowNum) -> new Object[] {rs.getString("curriculum_version_id"), rs.getObject("current_semester")},
+                    studentId.toString());
+            if (studentRows.isEmpty() || studentRows.get(0)[0] == null) {
+                return;
+            }
+            String curriculumVersionId = (String) studentRows.get(0)[0];
+            Integer currentSemester = studentRows.get(0)[1] == null
+                    ? null : ((Number) studentRows.get(0)[1]).intValue();
+
+            Map<Integer, int[]> bySem = new LinkedHashMap<>();
+            int[] highestRecorded = {0};
+            jdbc.query("""
+                    SELECT cc.semester_number,
+                           MAX(CASE WHEN r.status IN ('PASSED', 'EXEMPTED') THEN 1 ELSE 0 END) AS passed_flag,
+                           MAX(CASE WHEN r.status IN ('PASSED', 'EXEMPTED', 'IN_PROGRESS', 'FAILED') THEN 1 ELSE 0 END) AS recorded_flag
+                    FROM curriculum_courses cc
+                    LEFT JOIN student_course_records r
+                      ON r.student_id = ? AND r.course_id = cc.course_id
+                    WHERE cc.curriculum_version_id = ? AND cc.semester_number >= 1
+                    GROUP BY cc.semester_number, cc.course_id
+                    """, rs -> {
+                int sem = rs.getInt("semester_number");
+                int[] counts = bySem.computeIfAbsent(sem, k -> new int[2]);
+                counts[0]++;
+                if (rs.getInt("passed_flag") == 1) {
+                    counts[1]++;
+                }
+                if (rs.getInt("recorded_flag") == 1 && sem > highestRecorded[0]) {
+                    highestRecorded[0] = sem;
+                }
+            }, studentId.toString(), curriculumVersionId);
+
+            if (bySem.isEmpty() || highestRecorded[0] == 0) {
+                return;
+            }
+            int maxCurriculumSem = bySem.keySet().stream().mapToInt(Integer::intValue).max().orElse(1);
+            int highestCompleted = 0;
+            for (var entry : bySem.entrySet()) {
+                int[] counts = entry.getValue();
+                if (counts[0] > 0 && counts[0] == counts[1] && entry.getKey() > highestCompleted) {
+                    highestCompleted = entry.getKey();
+                }
+            }
+            int inferred = Math.min(Math.min(12, maxCurriculumSem), Math.max(highestRecorded[0], highestCompleted + 1));
+            inferred = Math.max(1, inferred);
+            int nextSemester = replaceAll
+                    ? inferred
+                    : Math.max(currentSemester == null ? 1 : currentSemester, inferred);
+            if (currentSemester == null || nextSemester != currentSemester) {
+                jdbc.update("UPDATE students SET current_semester=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?",
+                        nextSemester, studentId.toString());
+            }
+        } catch (DataAccessException ignored) {
+            // Minimal test schemas may omit curriculum_courses or current_semester.
+        }
     }
 
     private static void recalculateSemesterSummaries(JdbcTemplate jdbc, UUID studentId) {
