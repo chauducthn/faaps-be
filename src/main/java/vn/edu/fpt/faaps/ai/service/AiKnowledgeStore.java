@@ -14,6 +14,7 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.KnowledgeCandidateDto;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.OfficialFactDto;
@@ -108,6 +109,16 @@ public class AiKnowledgeStore {
         }
         String saved = factId;
         return listFacts().stream().filter(f -> f.id().equals(saved)).findFirst().orElseThrow();
+    }
+
+    @Transactional
+    public List<OfficialFactDto> saveFactsBatch(List<SaveOfficialFactDto> items, UUID actorId) {
+        ensureTables();
+        List<OfficialFactDto> saved = new ArrayList<>(items.size());
+        for (SaveOfficialFactDto dto : items) {
+            saved.add(saveFact(null, dto, actorId));
+        }
+        return saved;
     }
 
     public void deleteFact(String id) {
@@ -248,8 +259,9 @@ public class AiKnowledgeStore {
                         + "updated " + f.updatedAt().substring(0, 10) + ")");
             }
             sb.append("OFFICIAL FAAPS FACTS (verified by staff; the ONLY source for tuition, fees, deadlines, ")
-                    .append("schedules and regulations; when the one you need is not listed, say FAAPS has no ")
-                    .append("confirmed figure and never estimate one):\n");
+                    .append("schedules, exam platforms/software like EOS/PEA, PE/FE exam rules, allowed materials/AI ")
+                    .append("policies, and regulations; when the one you need is not listed, say FAAPS has no ")
+                    .append("confirmed official announcement yet and never guess or estimate from memory):\n");
             sb.append(current.isEmpty() ? "- none recorded yet\n" : String.join("\n", current) + "\n");
             if (!outdated.isEmpty()) {
                 sb.append("OUTDATED FACTS (expired, never quote their figures): ")

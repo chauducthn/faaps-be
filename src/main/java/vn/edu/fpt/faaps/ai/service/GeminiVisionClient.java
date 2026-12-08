@@ -44,7 +44,12 @@ public class GeminiVisionClient {
     }
 
     public String extractText(String model, String prompt, byte[] fileBytes, String mimeType) {
-        if (!isConfigured()) {
+        return extractText(null, model, prompt, fileBytes, mimeType);
+    }
+
+    public String extractText(String apiKeyOverride, String model, String prompt, byte[] fileBytes, String mimeType) {
+        String effectiveKey = (apiKeyOverride != null && !apiKeyOverride.isBlank()) ? apiKeyOverride.strip() : apiKey;
+        if (effectiveKey == null || effectiveKey.isBlank()) {
             throw new IllegalStateException("Gemini OCR is not configured on the server");
         }
         String selectedModel = resolveModel(model);
@@ -58,9 +63,9 @@ public class GeminiVisionClient {
         try {
             String body = json.writeValueAsString(payload);
             HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + selectedModel + ":generateContent"))
-                    .timeout(Duration.ofSeconds(45))
+                    .timeout(Duration.ofSeconds(60))
                     .header("Content-Type", "application/json")
-                    .header("x-goog-api-key", apiKey)
+                    .header("x-goog-api-key", effectiveKey)
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());

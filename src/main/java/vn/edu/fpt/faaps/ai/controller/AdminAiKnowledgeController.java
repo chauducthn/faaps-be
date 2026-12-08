@@ -1,9 +1,13 @@
 package vn.edu.fpt.faaps.ai.controller;
 
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -15,13 +19,18 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 import vn.edu.fpt.faaps.ai.dto.AdminAiConfigDtos.ApiResponse;
+import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.BatchSaveOfficialFactsDto;
+import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.ExtractedFactsPreviewDto;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.KnowledgeCandidateDto;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.OfficialFactDto;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.ReviewCandidateDto;
 import vn.edu.fpt.faaps.ai.dto.AiKnowledgeDtos.SaveOfficialFactDto;
+import vn.edu.fpt.faaps.ai.service.AiKnowledgeDocumentExtractor;
 import vn.edu.fpt.faaps.ai.service.AiKnowledgeStore;
 import vn.edu.fpt.faaps.auth.model.AuthSession;
 
@@ -31,9 +40,16 @@ import vn.edu.fpt.faaps.auth.model.AuthSession;
 public class AdminAiKnowledgeController {
 
     private final AiKnowledgeStore store;
+    private final AiKnowledgeDocumentExtractor extractor;
 
     public AdminAiKnowledgeController(AiKnowledgeStore store) {
+        this(store, null);
+    }
+
+    @Autowired
+    public AdminAiKnowledgeController(AiKnowledgeStore store, AiKnowledgeDocumentExtractor extractor) {
         this.store = store;
+        this.extractor = extractor;
     }
 
     @GetMapping("/facts")
@@ -72,8 +88,35 @@ public class AdminAiKnowledgeController {
         return ApiResponse.success(store.reviewCandidate(id, dto, actor == null ? null : actor.id()));
     }
 
+    /** Extracts candidate official facts from an uploaded PDF/image announcement for admin preview before saving. */
+    @PostMapping(value = "/extract", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<ExtractedFactsPreviewDto> extract(
+            @RequestPart("file") MultipartFile file,
+            @RequestParam(required = false) String sourceUrl,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate effectiveFrom,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate validUntil,
+            @RequestParam(required = false) String defaultCategory) {
+        if (extractor == null) {
+            throw new IllegalStateException("Document fact extractor is not available.");
+        }
+        return ApiResponse.success(extractor.extract(file, sourceUrl, effectiveFrom, validUntil, defaultCategory));
+    }
+
+    /** Saves a batch of admin-reviewed official facts atomically. */
+    @PostMapping("/facts/batch")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<List<OfficialFactDto>> createBatch(@Valid @RequestBody BatchSaveOfficialFactsDto dto,
+            @AuthenticationPrincipal AuthSession actor) {
+        return ApiResponse.success(store.saveFactsBatch(dto.facts(), actor == null ? null : actor.id()));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException ex) {
         return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
+    }
+
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Map<String, String>> serviceError(IllegalStateException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("message", ex.getMessage()));
     }
 }
