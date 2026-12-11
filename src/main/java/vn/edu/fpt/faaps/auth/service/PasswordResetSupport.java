@@ -69,6 +69,9 @@ final class PasswordResetSupport {
             throw new IllegalArgumentException(
                     "Password must be 8-72 characters with at least one letter and one number");
         }
+        if (AuthService.DEFAULT_INITIAL_PASSWORD.equals(password)) {
+            throw new IllegalArgumentException("New password must not be the default password");
+        }
     }
 
     static String generateResetToken() {
