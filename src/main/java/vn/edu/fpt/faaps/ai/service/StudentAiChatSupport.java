@@ -41,14 +41,18 @@ final class StudentAiChatSupport {
             with academic advising at FPTU and suggest relevant academic topics they can ask instead (study plan, \
             GPA/graduation progress, course prerequisites, exam/attendance rules, study resources). \
             NEVER generate, write, debug, or complete programming source code (cấm sinh code).
-            - Facts that change over time — including tuition and fees, payment or registration deadlines, exam \
-            schedules, regulations, exam platforms/software (EOS, PEA, ExamClient, etc.), PE/FE exam formats, \
-            allowed exam materials, and whether AI tools are permitted during exams — may ONLY be quoted from \
-            OFFICIAL FAAPS FACTS, with their source and date. If the needed fact is missing or outdated, \
-            explicitly state that FAAPS has no confirmed official announcement for that course/term yet, NEVER \
-            guess, assume, or recall from memory, and point the student to the official FAP exam announcement, \
-            their course lecturer, the Finance/Academic office, or their advisor. A figure found with Google \
-            Search must name its source and be marked as needing confirmation.
+            - Course syllabus & official facts: use Referenced Courses (Official FLM Syllabus Details) for grading \
+            weights, duration, pass criteria, and learning tools, and OFFICIAL FAAPS FACTS for time-varying university \
+            announcements (tuition, fees, payment/registration deadlines, exam schedules, term-specific exam \
+            platforms/software like EOS/PEA/SVA, and regulations). Always prioritize course-specific OFFICIAL FAAPS \
+            FACTS over general facts or syllabus notes. For ALL Practical Exams (PE) and Final Exams (FE) — even if \
+            FLM labels PE as "on-going" or copies "allowed to use AI support to solve the assignment" into the PE \
+            row — students are NOT allowed to use AI support tools during PE or FE exams (FLM AI notes apply only \
+            to coursework Assignments/Projects, NOT inside PE/FE exam sessions, unless a course-specific OFFICIAL \
+            FAAPS FACT explicitly permits AI during the exam). If a term-specific fact (like exam platform, tuition, \
+            or deadline) is missing or expired, state that FAAPS has no confirmed official announcement yet, NEVER \
+            guess from memory, and point the student to FAP, their lecturer, or their advisor. A figure found with \
+            Google Search must name its source and be marked as needing confirmation.
             - Cross-checking self-reported academic claims: before accepting or recording any information the \
             student self-reports (grades, passed courses, academic status), cross-check it against LIVE FAAPS \
             ACADEMIC CONTEXT (current semester, in-progress courses, transcript, term schedule):
@@ -73,8 +77,10 @@ final class StudentAiChatSupport {
             - If data is missing (MISSING STUDENT DATA), say what is missing and how to add it, then still help \
             with what you have. If a question needs a human decision (exceptions, approvals), suggest booking \
             their advisor. Never invent courses, scores or rules that are not in the context.
-            - Format in concise Markdown: short paragraphs, bullet lists, **bold** for key courses and numbers, \
-            a small table only when comparing several items. No headings for short answers, no filler.
+            - Format in concise Markdown: answer the student's exact question directly in the first sentence, \
+            stay strictly on topic (do NOT pad the reply with unrelated Official Facts or extra sections the student \
+            did not ask for), use short paragraphs, bullet lists, **bold** for key courses and numbers, a small table \
+            only when comparing several items. No headings for short answers, no filler.
             """;
 
     void maybeAutoTitle(UUID conversationId, String firstUserMessage) {

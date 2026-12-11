@@ -258,10 +258,13 @@ public class AiKnowledgeStore {
                         + (f.validUntil() != null ? "valid until " + f.validUntil() + "; " : "")
                         + "updated " + f.updatedAt().substring(0, 10) + ")");
             }
-            sb.append("OFFICIAL FAAPS FACTS (verified by staff; the ONLY source for tuition, fees, deadlines, ")
-                    .append("schedules, exam platforms/software like EOS/PEA, PE/FE exam rules, allowed materials/AI ")
-                    .append("policies, and regulations; when the one you need is not listed, say FAAPS has no ")
-                    .append("confirmed official announcement yet and never guess or estimate from memory):\n");
+            sb.append("OFFICIAL FAAPS FACTS (verified by staff; authoritative for tuition, fees, deadlines, ")
+                    .append("schedules, term-specific exam platforms/software like EOS/PEA/SVA, and regulations; ")
+                    .append("for course-specific assessment structure, tools, and AI/material policies also check ")
+                    .append("Referenced Courses FLM Syllabus Details above; ONLY cite facts that directly answer the ")
+                    .append("student's exact question — NEVER volunteer unrelated facts; when term-specific data ")
+                    .append("like exam platform/tuition/deadlines is missing from both syllabus and facts below, say ")
+                    .append("FAAPS has no confirmed official announcement yet and never guess from memory):\n");
             sb.append(current.isEmpty() ? "- none recorded yet\n" : String.join("\n", current) + "\n");
             if (!outdated.isEmpty()) {
                 sb.append("OUTDATED FACTS (expired, never quote their figures): ")

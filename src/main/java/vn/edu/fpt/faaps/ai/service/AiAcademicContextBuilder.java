@@ -47,8 +47,9 @@ final class AiAcademicContextBuilder {
         sb.append(CONTEXT_RULES);
         appendCoreContext(sb, studentId);
         journey.appendEarlierChats(sb, studentId, conversationId);
-        supplements.appendMentionedCourses(sb, userQuestion);
-        knowledge.appendContext(sb, studentId, relevantCourseCodes(studentId, userQuestion));
+        java.util.Set<String> mentionedCodes = mentionedCourseCodes(conversationId, userQuestion);
+        supplements.appendMentionedCourses(sb, mentionedCodes);
+        knowledge.appendContext(sb, studentId, relevantCourseCodes(studentId, mentionedCodes));
         sb.append("=== END OF CONTEXT ===\n");
         return sb.toString();
     }
@@ -58,22 +59,48 @@ final class AiAcademicContextBuilder {
             know all of it: never ask the student for information listed here, refer to it directly, and keep \
             track of where they are now: current term, courses in progress, chosen roadmap and goals. \
             Course and combo names are given next to their codes: use them, and never guess what a code means; \
-            if a name is not here, say you are not sure. Plan, Draft and mark changes go through the propose_ tools \
-            and are applied only when the student confirms. Reply in concise Markdown.)
+            if a name is not here, say you are not sure. Courses tagged [PE+FE] / ,PE+FE have both Practical and \
+            Final exams; [PE only] / ,PE has PE only; [FE only] / ,FE has Final Exam only (no PE); [no PE/FE] / \
+            ,noExam has neither PE nor FE (on-going assessment only) according to FLM — NEVER contradict these tags \
+            or guess when untagged. Plan, Draft and mark changes go through the propose_ tools and are applied only \
+            when the student confirms. Reply in concise Markdown.)
             """;
 
     private static final java.util.regex.Pattern COURSE_CODE =
             java.util.regex.Pattern.compile("\\b([A-Za-z]{2,4}\\d{2,3}[a-zA-Z]?)\\b");
 
-    /** Course codes the question names plus the courses in progress, for course-specific official facts. */
-    private java.util.Set<String> relevantCourseCodes(UUID studentId, String question) {
-        java.util.Set<String> codes = new java.util.HashSet<>();
-        if (question != null) {
-            java.util.regex.Matcher m = COURSE_CODE.matcher(question);
-            while (m.find()) {
-                codes.add(m.group(1).toUpperCase(java.util.Locale.ROOT));
+    /** Course codes named in the current question or recent turns of the same conversation. */
+    private java.util.Set<String> mentionedCourseCodes(UUID conversationId, String question) {
+        java.util.Set<String> codes = new java.util.LinkedHashSet<>();
+        extractCourseCodes(question, codes);
+        if (conversationId != null && codes.size() < 4) {
+            try {
+                List<String> recent = jdbc.query("""
+                        SELECT content FROM ai_messages
+                        WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 4
+                        """, (rs, rowNum) -> rs.getString(1), conversationId.toString());
+                for (String msg : recent) {
+                    extractCourseCodes(msg, codes);
+                    if (codes.size() >= 6) break;
+                }
+            } catch (Exception ignored) {
+                // Optional.
             }
         }
+        return codes;
+    }
+
+    private static void extractCourseCodes(String text, java.util.Set<String> out) {
+        if (text == null || text.isBlank()) return;
+        java.util.regex.Matcher m = COURSE_CODE.matcher(text);
+        while (m.find() && out.size() < 6) {
+            out.add(m.group(1).toUpperCase(java.util.Locale.ROOT));
+        }
+    }
+
+    /** Course codes mentioned in the conversation plus courses in progress, for course-specific official facts. */
+    private java.util.Set<String> relevantCourseCodes(UUID studentId, java.util.Set<String> mentionedCodes) {
+        java.util.Set<String> codes = new java.util.HashSet<>(mentionedCodes);
         try {
             codes.addAll(jdbc.query("""
                     SELECT c.code FROM student_course_records r JOIN courses c ON c.id = r.course_id
@@ -148,15 +175,50 @@ final class AiAcademicContextBuilder {
         }
     }
 
+    private static final java.util.regex.Pattern PE_MARKER =
+            java.util.regex.Pattern.compile("(?i)(practical\\s+exam|\\bpe\\b)");
+    private static final java.util.regex.Pattern FE_MARKER =
+            java.util.regex.Pattern.compile("(?i)(final\\s+exam|\\bfe\\b|\\bte\\b|theory\\s+exam)");
+
+    static String examTag(String gradingStructure, boolean compact) {
+        if (gradingStructure == null || gradingStructure.isBlank()) {
+            return "";
+        }
+        boolean hasPe = PE_MARKER.matcher(gradingStructure).find();
+        boolean hasFe = FE_MARKER.matcher(gradingStructure).find();
+        if (compact) {
+            if (hasPe && hasFe) return ",PE+FE";
+            if (hasPe) return ",PE";
+            if (hasFe) return ",FE";
+            return ",noExam";
+        }
+        if (hasPe && hasFe) return " [PE+FE]";
+        if (hasPe) return " [PE only]";
+        if (hasFe) return " [FE only]";
+        return " [no PE/FE]";
+    }
+
     private void appendCurriculumOutline(StringBuilder sb, String curriculumVersionId) {
         try {
-            List<String> lines = jdbc.query("""
-                    SELECT cc.semester_number, c.code, c.name, c.credits, cc.is_mandatory
-                    FROM curriculum_courses cc JOIN courses c ON c.id = cc.course_id
-                    WHERE cc.curriculum_version_id = ? ORDER BY cc.semester_number ASC, c.code ASC LIMIT 80
-                    """, (rs, rowNum) -> String.format("T%d:%s(%s,%dcr%s)",
-                    rs.getInt("semester_number"), rs.getString("code"), rs.getString("name"),
-                    rs.getInt("credits"), rs.getBoolean("is_mandatory") ? "" : ",elec"), curriculumVersionId);
+            List<String> lines;
+            try {
+                lines = jdbc.query("""
+                        SELECT cc.semester_number, c.code, c.name, c.credits, cc.is_mandatory, c.grading_structure
+                        FROM curriculum_courses cc JOIN courses c ON c.id = cc.course_id
+                        WHERE cc.curriculum_version_id = ? ORDER BY cc.semester_number ASC, c.code ASC LIMIT 80
+                        """, (rs, rowNum) -> String.format("T%d:%s(%s,%dcr%s%s)",
+                        rs.getInt("semester_number"), rs.getString("code"), rs.getString("name"),
+                        rs.getInt("credits"), rs.getBoolean("is_mandatory") ? "" : ",elec",
+                        examTag(rs.getString("grading_structure"), true)), curriculumVersionId);
+            } catch (Exception fullEx) {
+                lines = jdbc.query("""
+                        SELECT cc.semester_number, c.code, c.name, c.credits, cc.is_mandatory
+                        FROM curriculum_courses cc JOIN courses c ON c.id = cc.course_id
+                        WHERE cc.curriculum_version_id = ? ORDER BY cc.semester_number ASC, c.code ASC LIMIT 80
+                        """, (rs, rowNum) -> String.format("T%d:%s(%s,%dcr%s)",
+                        rs.getInt("semester_number"), rs.getString("code"), rs.getString("name"),
+                        rs.getInt("credits"), rs.getBoolean("is_mandatory") ? "" : ",elec"), curriculumVersionId);
+            }
             if (!lines.isEmpty()) {
                 sb.append("Student Curriculum: ").append(String.join("; ", lines)).append("\n");
             }
@@ -172,29 +234,49 @@ final class AiAcademicContextBuilder {
             List<String> strong = new ArrayList<>();
             List<String> weak = new ArrayList<>();
             int[] count = new int[1];
-            jdbc.query("""
-                    SELECT c.code, c.name, c.credits, r.status, r.final_score, r.attempt_number, sem.code AS term
-                    FROM student_course_records r JOIN courses c ON c.id = r.course_id
-                    LEFT JOIN semesters sem ON sem.id = r.semester_id
-                    WHERE r.student_id = ? AND r.status <> 'IN_PROGRESS'
-                    ORDER BY sem.start_date ASC, c.code ASC LIMIT 150
-                    """, rs -> {
+            org.springframework.jdbc.core.RowCallbackHandler handler = rs -> {
                 String code = rs.getString("code");
                 String status = rs.getString("status");
                 Object scoreObj = rs.getObject("final_score");
                 Double score = scoreObj instanceof Number n ? n.doubleValue() : null;
                 int attempt = rs.getInt("attempt_number");
+                String grading = null;
+                try {
+                    grading = rs.getString("grading_structure");
+                } catch (Exception ignored) {
+                    // Minimal test schemas may omit grading_structure.
+                }
+                String tag = examTag(grading, false);
                 String entry = code + " " + rs.getString("name") + " " + status + (score != null ? " " + score : "")
-                        + (attempt > 1 ? " (attempt " + attempt + ")" : "");
+                        + (attempt > 1 ? " (attempt " + attempt + ")" : "") + tag;
                 String term = rs.getString("term") != null ? rs.getString("term") : "Unknown term";
                 byTerm.computeIfAbsent(term, k -> new ArrayList<>()).add(entry);
                 count[0]++;
                 if ("FAILED".equalsIgnoreCase(status) || (score != null && score < 6.0)) {
-                    weak.add(code + (score != null ? " " + score : "") + ("FAILED".equalsIgnoreCase(status) ? " FAILED" : ""));
+                    weak.add(code + (score != null ? " " + score : "")
+                            + ("FAILED".equalsIgnoreCase(status) ? " FAILED" : "") + tag);
                 } else if (score != null && score >= 8.0) {
                     strong.add(code + " " + score);
                 }
-            }, studentId.toString());
+            };
+            try {
+                jdbc.query("""
+                        SELECT c.code, c.name, c.credits, c.grading_structure, r.status, r.final_score,
+                               r.attempt_number, sem.code AS term
+                        FROM student_course_records r JOIN courses c ON c.id = r.course_id
+                        LEFT JOIN semesters sem ON sem.id = r.semester_id
+                        WHERE r.student_id = ? AND r.status <> 'IN_PROGRESS'
+                        ORDER BY sem.start_date ASC, c.code ASC LIMIT 150
+                        """, handler, studentId.toString());
+            } catch (Exception fullEx) {
+                jdbc.query("""
+                        SELECT c.code, c.name, c.credits, r.status, r.final_score, r.attempt_number, sem.code AS term
+                        FROM student_course_records r JOIN courses c ON c.id = r.course_id
+                        LEFT JOIN semesters sem ON sem.id = r.semester_id
+                        WHERE r.student_id = ? AND r.status <> 'IN_PROGRESS'
+                        ORDER BY sem.start_date ASC, c.code ASC LIMIT 150
+                        """, handler, studentId.toString());
+            }
             if (count[0] > 0) {
                 sb.append("Transcript (").append(count[0]).append(" graded records, by term):\n");
                 byTerm.forEach((term, entries) -> sb.append("  ").append(term).append(": ")
