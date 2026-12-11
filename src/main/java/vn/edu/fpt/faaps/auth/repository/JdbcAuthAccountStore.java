@@ -88,7 +88,7 @@ public class JdbcAuthAccountStore implements AuthAccountStore {
                        EXISTS (SELECT 1 FROM students s WHERE s.user_id = u.id) AS has_student_profile,
                        EXISTS (SELECT 1 FROM advisors a WHERE a.user_id = u.id) AS has_advisor_profile
                 FROM users u JOIN roles r ON r.id = u.role_id
-                WHERE u.email = ?
+                WHERE LOWER(u.email) = ?
                 """, (resultSet, rowNumber) -> new GoogleLinkTarget(
                 resultSet.getString("id"), resultSet.getString("role"),
                 resultSet.getString("status"), resultSet.getString("external_id"),
@@ -102,15 +102,14 @@ public class JdbcAuthAccountStore implements AuthAccountStore {
             }
             boolean provisionedAdvisor = "ADVISOR".equals(target.role()) && target.hasAdvisorProfile();
             boolean provisionedStudent = "STUDENT".equals(target.role()) && target.hasStudentProfile();
-            if ((!provisionedAdvisor && !provisionedStudent) || target.externalId() != null
-                    || target.passwordHash() != null) {
+            if ((!provisionedAdvisor && !provisionedStudent) || target.externalId() != null) {
                 throw new BadCredentialsException("Google account cannot be linked automatically");
             }
             try {
                 int updated = jdbcTemplate.update("""
                         UPDATE users SET auth_provider = 'GOOGLE', external_id = ?,
                             email_verified_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ? AND external_id IS NULL AND password_hash IS NULL
+                        WHERE id = ? AND external_id IS NULL
                           AND status = 'ACTIVE' AND role_id = (SELECT id FROM roles WHERE code = ?)
                         """, subject, target.id(), target.role());
                 if (updated == 1) {
@@ -150,7 +149,7 @@ public class JdbcAuthAccountStore implements AuthAccountStore {
         return jdbcTemplate.query(
                 "SELECT u.id, u.email, u.full_name, r.code AS role, u.status, u.password_hash" + avatarSelect()
                 + " FROM users u JOIN roles r ON r.id = u.role_id"
-                + " WHERE u.auth_provider = 'GOOGLE' AND u.external_id = ?",
+                + " WHERE u.external_id = ?",
                 this::mapAccount, subject).stream().findFirst();
     }
 

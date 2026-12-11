@@ -99,6 +99,69 @@ class JdbcAuthAccountStoreTest {
     }
 
     @Test
+    void verifiedGoogleEmailLinksImportedStudentWithDefaultPasswordHash() {
+        String defaultHash = new BCryptPasswordEncoder().encode(AuthService.DEFAULT_INITIAL_PASSWORD);
+        String studentId = addUser("imported.student@fpt.edu.vn", "STUDENT", "ACTIVE", null, defaultHash);
+        jdbcTemplate.update("INSERT INTO students (user_id) VALUES (?)", studentId);
+
+        AuthAccount linked = accountStore.resolveGoogleAccount(
+                new GoogleIdentity("imported-stu-sub", "imported.student@fpt.edu.vn", "Imported Student"));
+
+        assertEquals(studentId, linked.id().toString());
+        assertEquals("STUDENT", linked.role());
+        assertEquals(defaultHash, linked.passwordHash());
+        assertEquals("imported-stu-sub", jdbcTemplate.queryForObject(
+                "SELECT external_id FROM users WHERE id = ?", String.class, studentId));
+        assertEquals(studentId, accountStore.findLocalByEmail("imported.student@fpt.edu.vn").orElseThrow().id().toString());
+    }
+
+    @Test
+    void verifiedGoogleEmailLinksImportedAdvisorWithDefaultPasswordHash() {
+        String defaultHash = new BCryptPasswordEncoder().encode(AuthService.DEFAULT_INITIAL_PASSWORD);
+        String advisorId = addUser("imported.advisor@fe.edu.vn", "ADVISOR", "ACTIVE", null, defaultHash);
+        jdbcTemplate.update("INSERT INTO advisors (user_id) VALUES (?)", advisorId);
+
+        AuthAccount linked = accountStore.resolveGoogleAccount(
+                new GoogleIdentity("imported-adv-sub", "imported.advisor@fe.edu.vn", "Imported Advisor"));
+
+        assertEquals(advisorId, linked.id().toString());
+        assertEquals("ADVISOR", linked.role());
+        assertEquals(defaultHash, linked.passwordHash());
+        assertEquals("imported-adv-sub", jdbcTemplate.queryForObject(
+                "SELECT external_id FROM users WHERE id = ?", String.class, advisorId));
+    }
+
+    @Test
+    void googleSignInRemainsWorkingAfterPasswordChangeSetsAuthProviderLocal() {
+        String defaultHash = new BCryptPasswordEncoder().encode(AuthService.DEFAULT_INITIAL_PASSWORD);
+        String studentId = addUser("dual.student@fpt.edu.vn", "STUDENT", "ACTIVE", null, defaultHash);
+        jdbcTemplate.update("INSERT INTO students (user_id) VALUES (?)", studentId);
+
+        AuthAccount linked = accountStore.resolveGoogleAccount(
+                new GoogleIdentity("dual-sub", "dual.student@fpt.edu.vn", "Dual Student"));
+        assertEquals(studentId, linked.id().toString());
+
+        // Simulate AuthPasswordService / AdminPasswordResetHelper switching auth_provider back to LOCAL
+        jdbcTemplate.update("UPDATE users SET auth_provider = 'LOCAL', password_hash = ? WHERE id = ?",
+                new BCryptPasswordEncoder().encode("NewPass@123"), studentId);
+
+        AuthAccount relogin = accountStore.resolveGoogleAccount(
+                new GoogleIdentity("dual-sub", "dual.student@fpt.edu.vn", "Dual Student"));
+        assertEquals(studentId, relogin.id().toString());
+    }
+
+    @Test
+    void verifiedGoogleEmailMatchesExistingAccountCaseInsensitively() {
+        String defaultHash = new BCryptPasswordEncoder().encode(AuthService.DEFAULT_INITIAL_PASSWORD);
+        String studentId = addUser("Mixed.Case@FPT.edu.vn", "STUDENT", "ACTIVE", null, defaultHash);
+        jdbcTemplate.update("INSERT INTO students (user_id) VALUES (?)", studentId);
+
+        AuthAccount linked = accountStore.resolveGoogleAccount(
+                new GoogleIdentity("mixed-sub", "mixed.case@fpt.edu.vn", "Mixed Case"));
+        assertEquals(studentId, linked.id().toString());
+    }
+
+    @Test
     void differentGoogleSubjectCannotTakeOverAnExistingEmail() {
         AuthAccount original = accountStore.resolveGoogleAccount(
                 new GoogleIdentity("original-sub", "student@example.com", "Student"));
