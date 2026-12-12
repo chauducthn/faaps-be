@@ -30,6 +30,7 @@ final class ApiReportFixesTestSchema {
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """);
+        jdbc.execute("CREATE TABLE refresh_tokens (user_id VARCHAR(36), token VARCHAR(64), revoked_at TIMESTAMP)");
         jdbc.execute("""
                 CREATE TABLE password_reset_tokens (
                     id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36) NOT NULL,

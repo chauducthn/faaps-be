@@ -1042,3 +1042,22 @@ CREATE TABLE IF NOT EXISTS `student_course_attendance` (
   `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY `uq_student_course_semester_attendance` (`student_id`, `course_id`, `semester_id`)
 );
+
+-- Push notifications for the student mobile app (same as 2026-12-12_mobile_push.sql).
+CREATE TABLE IF NOT EXISTS mobile_devices (
+  id char(36) PRIMARY KEY,
+  user_id char(36) NOT NULL,
+  token text NOT NULL,
+  token_hash char(64) NOT NULL UNIQUE,
+  platform varchar(10) NOT NULL,
+  created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_mobile_devices_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS push_deliveries (
+  notification_id char(36) PRIMARY KEY,
+  sent_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_push_deliveries_notification FOREIGN KEY (notification_id)
+    REFERENCES notifications (id) ON DELETE CASCADE
+);

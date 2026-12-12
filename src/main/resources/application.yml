@@ -52,6 +52,15 @@ spring:
           writetimeout: 5000
 faaps:
   frontend-url: ${FAAPS_FRONTEND_URL:http://localhost:5173}
+  # Address of this API as a phone reaches it (used in mail links for the mobile app).
+  public-url: ${FAAPS_PUBLIC_URL:http://localhost:8081}
+  push:
+    # Firebase service account key file. Empty switches push off.
+    fcm-credentials-file: ${FAAPS_FCM_CREDENTIALS_FILE:}
+  mobile:
+    reset-uri: ${FAAPS_MOBILE_RESET_URI:faaps://auth/reset-password}
+    # Where a mobile Google sign-in returns to. Fixed here on purpose, never taken from the request.
+    redirect-uri: ${FAAPS_MOBILE_REDIRECT_URI:faaps://auth/callback}
   seed:
     auto-enable: ${FAAPS_SEED_AUTO_ENABLE:false}
   mail:

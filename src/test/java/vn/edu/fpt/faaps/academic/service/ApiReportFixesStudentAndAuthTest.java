@@ -104,13 +104,13 @@ class ApiReportFixesStudentAndAuthTest {
         assertTrue(forgot.success());
         assertNotNull(forgot.resetToken());
 
-        passwordService.resetPassword(forgot.resetToken(), "NewPass123");
+        passwordService.resetPassword(forgot.resetToken(), "Zq7!newkey");
         assertThrows(IllegalArgumentException.class,
-                () -> passwordService.resetPassword(forgot.resetToken(), "AnotherPass123"));
+                () -> passwordService.resetPassword(forgot.resetToken(), "Zq7!other1"));
 
         assertThrows(IllegalArgumentException.class,
-                () -> passwordService.changePassword(userId, "WrongCurrent123", "ChangedPass456"));
-        passwordService.changePassword(userId, "NewPass123", "ChangedPass456");
+                () -> passwordService.changePassword(userId, "WrongCurrent123", "Zq7!changed"));
+        passwordService.changePassword(userId, "Zq7!newkey", "Zq7!changed");
 
         String storedTokenInDb = jdbc.queryForObject(
                 "SELECT token FROM password_reset_tokens WHERE user_id = ? LIMIT 1",

@@ -27,6 +27,9 @@ public class AuthPasswordService {
     private final PasswordEncoder passwordEncoder;
     private final PasswordResetSupport support;
     private final PasswordResetTokenStore tokenStore;
+    /** Address of this API as a phone reaches it; used in mail links opened by the mobile app. */
+    @Value("${faaps.public-url:http://localhost:8081}")
+    private String publicUrl = "http://localhost:8081";
 
     @Autowired
     public AuthPasswordService(
@@ -54,6 +57,12 @@ public class AuthPasswordService {
 
     @Transactional
     public ForgotPasswordResult forgotPassword(String email, String ipAddress) {
+        return forgotPassword(email, ipAddress, false);
+    }
+
+    /** {@code mobile} mails a link that opens the app instead of the web reset page. */
+    @Transactional
+    public ForgotPasswordResult forgotPassword(String email, String ipAddress, boolean mobile) {
         if (email == null || email.isBlank()) {
             throw new IllegalArgumentException("Email is required");
         }
@@ -73,7 +82,8 @@ public class AuthPasswordService {
         String cleanIp = ipAddress != null && ipAddress.length() > 45 ? ipAddress.substring(0, 45) : ipAddress;
 
         tokenStore.replaceActiveTokens(user.id(), tokenHash, expiresAt, cleanIp);
-        support.dispatchPasswordResetEmail(user.email(), user.fullName(), rawToken, RESET_TOKEN_TTL_MINUTES);
+        support.dispatchPasswordResetEmail(user.email(), user.fullName(), rawToken, RESET_TOKEN_TTL_MINUTES,
+                mobile ? publicUrl.replaceAll("/+$", "") + "/api/auth/reset-password/open" : null);
         return new ForgotPasswordResult(true, GENERIC_RESET_MESSAGE, rawToken);
     }
 
@@ -91,7 +101,7 @@ public class AuthPasswordService {
     }
 
     @Transactional
-    public void resetPassword(String token, String newPassword) {
+    public String resetPassword(String token, String newPassword) {
         if (token == null || token.isBlank()) {
             throw new IllegalArgumentException("Reset token is required");
         }
@@ -103,6 +113,8 @@ public class AuthPasswordService {
         }
         PasswordResetTokenStore.TokenRow resetToken = tokens.get(0);
 
+        rejectPersonalInfo(resetToken.userId(), newPassword);
+
         int updated = jdbc.update("""
                 UPDATE users
                 SET password_hash = ?, auth_provider = 'LOCAL', failed_login_attempts = 0,
@@ -112,7 +124,10 @@ public class AuthPasswordService {
         if (updated == 0) {
             throw new IllegalArgumentException("Account is not active or no longer exists");
         }
+        jdbc.update("UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL",
+                resetToken.userId());
         tokenStore.markUsed(resetToken.id());
+        return resetToken.userId();
     }
 
     @Transactional
@@ -148,12 +163,27 @@ public class AuthPasswordService {
             throw new IllegalArgumentException("New password must be different from current password");
         }
 
+        rejectPersonalInfo(userId.toString(), newPassword);
+
         jdbc.update("""
                 UPDATE users
                 SET password_hash = ?, auth_provider = 'LOCAL', failed_login_attempts = 0,
                     locked_until = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """, passwordEncoder.encode(newPassword), userId.toString());
+    }
+
+    /** Same personal-data rule as registration, using what the account already holds. */
+    private void rejectPersonalInfo(String userId, String newPassword) {
+        boolean personal = jdbc.query("""
+                SELECT u.full_name, u.email, s.student_code
+                FROM users u LEFT JOIN students s ON s.user_id = u.id
+                WHERE u.id = ?
+                """, (rs, row) -> PasswordPolicy.containsPersonalInfo(newPassword, rs.getString("full_name"),
+                rs.getString("email"), rs.getString("student_code")), userId).contains(Boolean.TRUE);
+        if (personal) {
+            throw new IllegalArgumentException(PasswordPolicy.PERSONAL_INFO_MESSAGE);
+        }
     }
 
     static String sha256Hex(String value) {

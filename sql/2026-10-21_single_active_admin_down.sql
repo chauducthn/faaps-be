@@ -6,7 +6,7 @@ SET @avatar_column_exists := (
 );
 SET @add_avatar_sql := IF(
   @avatar_column_exists = 0,
-  'ALTER TABLE users ADD COLUMN avatar_url VARCHAR(500) NULL AFTER phone',
+  'ALTER TABLE users ADD COLUMN avatar_url MEDIUMTEXT NULL AFTER phone',
   'SELECT ''Column avatar_url already exists'' AS info'
 );
 PREPARE add_avatar_statement FROM @add_avatar_sql;

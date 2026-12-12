@@ -7,7 +7,10 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import java.util.Map;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
@@ -29,6 +32,8 @@ import vn.edu.fpt.faaps.auth.model.AuthSession;
 import vn.edu.fpt.faaps.auth.service.AuthPasswordService;
 import vn.edu.fpt.faaps.auth.service.AuthRefreshTokenService;
 import vn.edu.fpt.faaps.auth.service.AuthService;
+import vn.edu.fpt.faaps.auth.service.MobileLoginCodeStore;
+import vn.edu.fpt.faaps.notification.service.MobileDeviceService;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -37,19 +42,47 @@ public class AuthController {
     private final SecurityContextRepository securityContextRepository;
     private final AuthRefreshTokenService refreshTokens;
     private final AuthPasswordService passwordService;
+    private final MobileLoginCodeStore mobileCodes;
+    private MobileDeviceService mobileDevices;
+    private static final Logger log = LoggerFactory.getLogger(AuthController.class);
 
     public AuthController(AuthService authService, SecurityContextRepository securityContextRepository,
             AuthRefreshTokenService refreshTokens) {
         this(authService, securityContextRepository, refreshTokens, null);
     }
 
-    @Autowired
     public AuthController(AuthService authService, SecurityContextRepository securityContextRepository,
             AuthRefreshTokenService refreshTokens, AuthPasswordService passwordService) {
+        this(authService, securityContextRepository, refreshTokens, passwordService, new MobileLoginCodeStore());
+    }
+
+    @Autowired
+    public AuthController(AuthService authService, SecurityContextRepository securityContextRepository,
+            AuthRefreshTokenService refreshTokens, AuthPasswordService passwordService,
+            MobileLoginCodeStore mobileCodes) {
+        this.mobileCodes = mobileCodes;
         this.authService = authService;
         this.securityContextRepository = securityContextRepository;
         this.refreshTokens = refreshTokens;
         this.passwordService = passwordService;
+    }
+
+    @Autowired(required = false)
+    void setMobileDevices(MobileDeviceService mobileDevices) {
+        this.mobileDevices = mobileDevices;
+    }
+
+    /** Phones signed out by a password change must stop receiving notifications. */
+    private void forgetDevices(String userId) {
+        if (mobileDevices == null || userId == null) {
+            return;
+        }
+        try {
+            mobileDevices.removeAllForUser(userId);
+        } catch (DataAccessException exception) {
+            // The password is already changed; a missing push table must not turn that into an error.
+            log.warn("Could not remove the mobile devices of a user ({})", exception.getClass().getSimpleName());
+        }
     }
 
     @GetMapping("/csrf")
@@ -72,6 +105,14 @@ public class AuthController {
     public AuthSession login(@Valid @RequestBody AdminLoginRequest credentials,
             HttpServletRequest request, HttpServletResponse response) {
         return startSession(authService.login(credentials.email(), credentials.password()), request, response);
+    }
+
+    /** Second step of the mobile Google sign-in: trades the one-time code for a session. */
+    @PostMapping("/mobile/exchange")
+    public AuthSession mobileExchange(@RequestBody MobileExchangeRequest body,
+            HttpServletRequest request, HttpServletResponse response) {
+        UUID userId = mobileCodes.redeem(body.code(), body.verifier());
+        return startSession(authService.sessionFor(userId), request, response);
     }
 
     @PostMapping("/refresh")
@@ -101,8 +142,10 @@ public class AuthController {
     @PostMapping("/forgot-password")
     public Map<String, Object> forgotPassword(@Valid @RequestBody ForgotPasswordRequest body,
             HttpServletRequest request) {
-        AuthPasswordService.ForgotPasswordResult result = requirePasswordService().forgotPassword(body.email(),
-                request.getRemoteAddr());
+        AuthPasswordService passwords = requirePasswordService();
+        AuthPasswordService.ForgotPasswordResult result = "mobile".equals(body.client())
+                ? passwords.forgotPassword(body.email(), request.getRemoteAddr(), true)
+                : passwords.forgotPassword(body.email(), request.getRemoteAddr());
         return Map.of("success", result.success(), "message", result.message());
     }
 
@@ -114,19 +157,24 @@ public class AuthController {
 
     @PostMapping("/reset-password")
     public Map<String, Object> resetPassword(@Valid @RequestBody ResetPasswordRequest body) {
-        requirePasswordService().resetPassword(body.token(), body.newPassword());
+        String userId = requirePasswordService().resetPassword(body.token(), body.newPassword());
+        forgetDevices(userId);
         return Map.of("success", true, "message", "Password has been reset successfully");
     }
 
     @PostMapping("/change-password")
     public Map<String, Object> changePassword(@AuthenticationPrincipal AuthSession session,
             @Valid @RequestBody ChangePasswordRequest body,
+            @CookieValue(name = AuthRefreshTokenService.COOKIE_NAME, required = false) String refreshToken,
             HttpServletRequest request, HttpServletResponse response) {
         if (session == null) {
             throw new BadCredentialsException("Authentication required");
         }
         requirePasswordService().changePassword(
                 session.id(), body.currentPassword(), body.newPassword(), session.mustChangePassword());
+        // Sign the other devices out; this one keeps its own refresh token.
+        refreshTokens.revokeAllForUser(session.id(), refreshToken);
+        forgetDevices(session.id().toString());
         establishSecurityContext(authService.sessionFor(session.id()), request, response);
         return Map.of("success", true, "message", "Password changed successfully");
     }
@@ -158,7 +206,10 @@ public class AuthController {
         return passwordService;
     }
 
-    public record ForgotPasswordRequest(@NotBlank @Email String email) {
+    public record MobileExchangeRequest(String code, String verifier) {
+    }
+
+    public record ForgotPasswordRequest(@NotBlank @Email String email, String client) {
     }
 
     public record ResetPasswordRequest(@NotBlank String token, @NotBlank String newPassword) {

@@ -101,6 +101,18 @@ public class AuthRefreshTokenService {
         }
     }
 
+    /** Revokes every refresh token of the user except {@code keepRawToken}, which may be null. */
+    @Transactional
+    public void revokeAllForUser(UUID userId, String keepRawToken) {
+        String keep = keepRawToken == null || keepRawToken.isBlank() ? "" : hash(keepRawToken);
+        try {
+            jdbc.update("UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP "
+                    + "WHERE user_id = ? AND token <> ? AND revoked_at IS NULL", userId.toString(), keep);
+        } catch (DataAccessException exception) {
+            throw new AuthUnavailableException();
+        }
+    }
+
     public void revokeFromCookie(HttpServletRequest request) {
         revoke(cookieValue(request));
     }

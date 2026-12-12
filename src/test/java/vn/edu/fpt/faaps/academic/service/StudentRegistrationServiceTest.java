@@ -130,8 +130,8 @@ class StudentRegistrationServiceTest {
                 "Student@2024", "Zz@1234van"}) {
             assertBadRequest(() -> register("student@fpt.edu.vn", personal, "SE173012"), "password " + personal);
         }
-        assertTrue(StudentRegistrationService.containsPersonalInfo("Nguyễn@2024", "Nguyễn Văn An", "x@y.vn", "SE190001"));
-        assertFalse(StudentRegistrationService.containsPersonalInfo("Tr0ub@dor&3", "Nguyen Van An", "x@y.vn", "SE190001"));
+        assertTrue(vn.edu.fpt.faaps.auth.service.PasswordPolicy.containsPersonalInfo("Nguyễn@2024", "Nguyễn Văn An", "x@y.vn", "SE190001"));
+        assertFalse(vn.edu.fpt.faaps.auth.service.PasswordPolicy.containsPersonalInfo("Tr0ub@dor&3", "Nguyen Van An", "x@y.vn", "SE190001"));
     }
 
     @Test

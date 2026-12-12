@@ -102,6 +102,7 @@ public class UserProfileService {
 
     @Transactional
     public UserProfile updateAvatar(UUID userId, MultipartFile file) {
+        requireAvatarColumn();
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Avatar image file is required");
         }
@@ -131,6 +132,7 @@ public class UserProfileService {
 
     @Transactional
     public UserProfile removeAvatar(UUID userId) {
+        requireAvatarColumn();
         int updated = jdbc.update(
                 "UPDATE users SET avatar_url = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 userId.toString());
@@ -138,6 +140,12 @@ public class UserProfileService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User account not found");
         }
         return getProfile(userId);
+    }
+
+    private void requireAvatarColumn() {
+        if (!hasAvatarColumn) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Avatars are not available on this server yet");
+        }
     }
 
     public record UserProfile(

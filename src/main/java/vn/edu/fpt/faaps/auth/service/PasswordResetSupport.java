@@ -9,7 +9,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -21,7 +20,6 @@ final class PasswordResetSupport {
     private static final Logger log = LoggerFactory.getLogger(PasswordResetSupport.class);
 
     /** At least 8 characters, at most 72 (BCrypt limit), with at least one letter and one digit. */
-    private static final Pattern PASSWORD = Pattern.compile("^(?=.*[A-Za-z])(?=.*\\d).{8,72}$");
     private static final long RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000L;
     private static final int MAX_REQUESTS_PER_EMAIL = 3;
     private static final int MAX_REQUESTS_PER_IP = 10;
@@ -55,9 +53,10 @@ final class PasswordResetSupport {
         ipRateLimiter.clear();
     }
 
-    void dispatchPasswordResetEmail(String email, String fullName, String rawToken, int ttlMinutes) {
+    void dispatchPasswordResetEmail(String email, String fullName, String rawToken, int ttlMinutes,
+            String mobileResetPage) {
         String base = frontendUrl == null ? "http://localhost:5173" : frontendUrl.replaceAll("/+$", "");
-        String resetUrl = base + "/reset-password?token=" + rawToken;
+        String resetUrl = (mobileResetPage == null ? base + "/reset-password" : mobileResetPage) + "?token=" + rawToken;
         log.info("Password reset requested for {} ({}). Reset link dispatched to mail handler.", email, fullName);
         if (emailService != null) {
             emailService.sendPasswordResetLink(email, fullName, resetUrl, ttlMinutes);
@@ -65,9 +64,8 @@ final class PasswordResetSupport {
     }
 
     static void validatePassword(String password) {
-        if (password == null || !PASSWORD.matcher(password).matches()) {
-            throw new IllegalArgumentException(
-                    "Password must be 8-72 characters with at least one letter and one number");
+        if (!PasswordPolicy.isStrong(password)) {
+            throw new IllegalArgumentException(PasswordPolicy.STRENGTH_MESSAGE);
         }
         if (AuthService.DEFAULT_INITIAL_PASSWORD.equals(password)) {
             throw new IllegalArgumentException("New password must not be the default password");

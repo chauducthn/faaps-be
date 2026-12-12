@@ -107,7 +107,8 @@ public class JdbcAuthAccountStore implements AuthAccountStore {
             }
             try {
                 int updated = jdbcTemplate.update("""
-                        UPDATE users SET auth_provider = 'GOOGLE', external_id = ?,
+                        UPDATE users SET external_id = ?,
+                            auth_provider = CASE WHEN password_hash IS NULL THEN 'GOOGLE' ELSE auth_provider END,
                             email_verified_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                         WHERE id = ? AND external_id IS NULL
                           AND status = 'ACTIVE' AND role_id = (SELECT id FROM roles WHERE code = ?)

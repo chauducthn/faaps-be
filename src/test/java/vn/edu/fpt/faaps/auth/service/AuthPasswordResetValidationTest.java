@@ -30,6 +30,8 @@ class AuthPasswordResetValidationTest {
                     locked_until TIMESTAMP NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """);
+        jdbc.execute("CREATE TABLE students (user_id VARCHAR(36), student_code VARCHAR(20))");
+        jdbc.execute("CREATE TABLE refresh_tokens (user_id VARCHAR(36), token VARCHAR(64), revoked_at TIMESTAMP)");
         jdbc.execute("""
                 CREATE TABLE password_reset_tokens (
                     id VARCHAR(36) PRIMARY KEY, user_id VARCHAR(36), token VARCHAR(255),
@@ -55,7 +57,7 @@ class AuthPasswordResetValidationTest {
         assertNotNull(result.resetToken());
         assertTrue(service.isResetTokenValid(result.resetToken()));
 
-        service.resetPassword(result.resetToken(), "NewPass123");
+        service.resetPassword(result.resetToken(), "Zq7!newkey");
         assertFalse(service.isResetTokenValid(result.resetToken()));
     }
 }

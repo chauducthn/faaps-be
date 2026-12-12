@@ -112,6 +112,9 @@ class JdbcAuthAccountStoreTest {
         assertEquals(defaultHash, linked.passwordHash());
         assertEquals("imported-stu-sub", jdbcTemplate.queryForObject(
                 "SELECT external_id FROM users WHERE id = ?", String.class, studentId));
+        // An account that has a password stays LOCAL, so the password form is still offered.
+        assertEquals("LOCAL", jdbcTemplate.queryForObject(
+                "SELECT COALESCE(auth_provider, 'LOCAL') FROM users WHERE id = ?", String.class, studentId));
         assertEquals(studentId, accountStore.findLocalByEmail("imported.student@fpt.edu.vn").orElseThrow().id().toString());
     }
 

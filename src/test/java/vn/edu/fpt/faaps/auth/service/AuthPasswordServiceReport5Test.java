@@ -56,6 +56,8 @@ class AuthPasswordServiceReport5Test {
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
                 """);
+        jdbc.execute("CREATE TABLE students (user_id VARCHAR(36), student_code VARCHAR(20))");
+        jdbc.execute("CREATE TABLE refresh_tokens (user_id VARCHAR(36), token VARCHAR(64), revoked_at TIMESTAMP)");
         jdbc.execute("""
                 CREATE TABLE password_reset_tokens (
                     id VARCHAR(36) PRIMARY KEY,
@@ -125,34 +127,34 @@ class AuthPasswordServiceReport5Test {
         String token = service.forgotPassword("student.r5@fpt.edu.vn", "127.0.0.1").resetToken();
         assertTrue(service.isResetTokenValid(token));
 
-        service.resetPassword(token, "NewPass456");
+        service.resetPassword(token, "Zq7!newkey2");
 
         assertFalse(service.isResetTokenValid(token));
         String storedHash = jdbc.queryForObject("SELECT password_hash FROM users WHERE id = ?", String.class, studentId.toString());
-        assertTrue(encoder.matches("NewPass456", storedHash));
+        assertTrue(encoder.matches("Zq7!newkey2", storedHash));
 
-        assertThrows(IllegalArgumentException.class, () -> service.resetPassword(token, "AnotherPass789"));
+        assertThrows(IllegalArgumentException.class, () -> service.resetPassword(token, "Zq7!other2"));
     }
 
     @Test
     @DisplayName("UT-PWD-005 [N]: changePassword allows skipping currentPassword when mustChangePassword=true (first login)")
     void changePasswordAllowsFirstLoginSkip() {
-        service.changePassword(studentId, null, "FirstLogin99", true);
+        service.changePassword(studentId, null, "Zq7!first99", true);
 
         String storedHash = jdbc.queryForObject("SELECT password_hash FROM users WHERE id = ?", String.class, studentId.toString());
-        assertTrue(encoder.matches("FirstLogin99", storedHash));
+        assertTrue(encoder.matches("Zq7!first99", storedHash));
     }
 
     @Test
     @DisplayName("UT-PWD-006 [A]: changePassword rejects wrong current password, same password reuse, and weak password")
     void changePasswordRejectsInvalidCurrentAndWeakNewPasswords() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.changePassword(studentId, "WrongPass1", "ValidNew99", false));
+                () -> service.changePassword(studentId, "WrongPass1", "Zq7!valid99", false));
         assertThrows(IllegalArgumentException.class,
                 () -> service.changePassword(studentId, "OldPass123", "OldPass123", false));
         assertThrows(IllegalArgumentException.class,
                 () -> service.changePassword(studentId, "OldPass123", "short1", false));
         assertThrows(IllegalArgumentException.class,
-                () -> service.changePassword(studentId, null, "ValidNew99", false));
+                () -> service.changePassword(studentId, null, "Zq7!valid99", false));
     }
 }

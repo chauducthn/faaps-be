@@ -5,8 +5,10 @@ import vn.edu.fpt.faaps.auth.repository.JdbcAuthAccountStore;
 import vn.edu.fpt.faaps.auth.repository.UnavailableAuthAccountStore;
 import vn.edu.fpt.faaps.auth.security.AccountStatusFilter;
 import vn.edu.fpt.faaps.auth.security.GoogleLoginSuccessHandler;
+import vn.edu.fpt.faaps.auth.security.MobileGoogleLoginFilter;
 import vn.edu.fpt.faaps.auth.service.AuthRefreshTokenService;
 import vn.edu.fpt.faaps.auth.service.AuthService;
+import vn.edu.fpt.faaps.auth.service.MobileLoginCodeStore;
 
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -22,6 +24,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.web.DefaultOAuth2AuthorizationRequestResolver;
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
@@ -36,6 +39,11 @@ public class SecurityConfig {
             ObjectProvider<DataSource> dataSources, PasswordEncoder passwordEncoder) {
         return new AuthService(accountStore(accountStores, dataSources),
                 passwordEncoder);
+    }
+
+    @Bean
+    public MobileLoginCodeStore mobileLoginCodeStore() {
+        return new MobileLoginCodeStore();
     }
 
     @Bean
@@ -55,8 +63,7 @@ public class SecurityConfig {
             SecurityContextRepository securityContextRepository,
             AuthRefreshTokenService refreshTokens,
             GoogleLoginSuccessHandler googleLoginSuccessHandler,
-            ObjectProvider<ClientRegistrationRepository> clientRegistrations,
-            @Value("${faaps.frontend-url:http://localhost:5173}") String frontendUrl) throws Exception {
+            ObjectProvider<ClientRegistrationRepository> clientRegistrations) throws Exception {
         http.securityContext(context -> context.securityContextRepository(securityContextRepository));
         http.cors(Customizer.withDefaults());
         http.csrf(csrf -> csrf
@@ -67,6 +74,8 @@ public class SecurityConfig {
                         "/api/auth/register", "/api/auth/register/curriculums", "/api/auth/refresh",
                         "/api/auth/forgot-password", "/api/auth/reset-password",
                         "/api/auth/reset-password/validate",
+                        "/api/auth/reset-password/open",
+                        "/api/auth/mobile/exchange",
                         "/api/advisor/google-calendar/callback",
                         "/api/major-groups", "/major-groups",
                         "/oauth2/**", "/login/oauth2/**",
@@ -97,11 +106,12 @@ public class SecurityConfig {
                     clientRegistrations.getIfAvailable(), "/oauth2/authorization");
             resolver.setAuthorizationRequestCustomizer(builder ->
                     builder.additionalParameters(parameters -> parameters.put("prompt", "select_account")));
+            http.addFilterBefore(new MobileGoogleLoginFilter(), OAuth2AuthorizationRequestRedirectFilter.class);
             http.oauth2Login(oauth -> oauth
                     .authorizationEndpoint(endpoint -> endpoint.authorizationRequestResolver(resolver))
                     .successHandler(googleLoginSuccessHandler)
                     .failureHandler((request, response, exception) ->
-                            response.sendRedirect(frontendUrl + "/login?error=google-sign-in-failed")));
+                            googleLoginSuccessHandler.onSignInFailure(request, response)));
         }
         return http.build();
     }
