@@ -16,7 +16,7 @@ Team FE tự làm được tất cả các việc dưới đây.
 | 4 | Làm màn hình, đăng ký scheme `faaps://` | 3 đến 6 |
 | 5 | Thử trên điện thoại thật | 0.4 |
 
-**Chỉ cần liên hệ Đức khi:** muốn dùng chung khóa Google hoặc tài khoản gửi mail của dự án (gửi riêng, không qua git), muốn dữ liệu demo giống bản đang chạy, hoặc muốn gộp nhánh vào `main` và deploy server.
+**Chỉ cần liên hệ người tạo nhánh (`chauducthn`) khi:** muốn dùng chung khóa Google hoặc tài khoản gửi mail của dự án (gửi riêng, không qua git), muốn dữ liệu demo giống bản đang chạy, hoặc muốn gộp nhánh vào `main` và deploy server.
 
 ### 0.1. Dựng BE local
 
