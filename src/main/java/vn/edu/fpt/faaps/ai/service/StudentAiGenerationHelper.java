@@ -26,8 +26,8 @@ final class StudentAiGenerationHelper {
     }
 
     /**
-     * {@code webSearch}: let Gemini search Google for external study materials. {@code tools}: let it call the
-     * advisor tools (not combined with web search, which Google does not allow in one request). Gemini only.
+     * {@code webSearch}: let Gemini (Google Search grounding) or OpenRouter (web search plugin) look up external study
+     * materials. {@code tools}: let it call the advisor tools (not combined with web search in one request).
      */
     GenerationOutcome generateWithFallback(List<StudentAiChatSupport.AiConfigModel> configs,
             String academicContext, List<GeminiGateway.Turn> history, String userContent, boolean webSearch,
@@ -52,7 +52,7 @@ final class StudentAiGenerationHelper {
             GeminiGateway.Reply reply = call(new GeminiGateway.Request(
                     cfg.provider(), cfg.modelName(), secretStore.findRawKey(cfg.id()),
                     prompt, history, userContent, cfg.temperature(), cfg.maxTokens(), cfg.timeoutSeconds(),
-                    webSearch && !"OPENROUTER".equalsIgnoreCase(cfg.provider()))
+                    webSearch)
                     .withReasoning(AiReasoning.forChat(userContent)), tools, onDelta);
             if (!reply.fallback()) {
                 return new GenerationOutcome(reply, cfg);

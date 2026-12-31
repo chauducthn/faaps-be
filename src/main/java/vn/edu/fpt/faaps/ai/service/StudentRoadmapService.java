@@ -18,6 +18,7 @@ import vn.edu.fpt.faaps.academic.service.CourseWorkloadService;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.StudyGuideDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.CustomRoadmapTermDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GenerateRoadmapDto;
+import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GraduationOutlookDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapCourseDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapSemesterDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapVersionsDto;
@@ -97,10 +98,20 @@ class StudentRoadmapService {
 
     StudyRoadmapDto generate(UUID studentId, GenerateRoadmapDto input) {
         validateInput(input);
-        store.updateExpectedGraduationIfProvided(studentId, input);
-
         StudentAcademicState state = store.academicState(studentId);
         List<PlannerCourse> open = store.openCourses(state);
+        // An empty roadmap looks like a fault: say what is missing and keep the roadmap the student already has.
+        if (state.curriculumId() == null) {
+            throw new IllegalArgumentException("Choose your curriculum first: the roadmap is built from its courses.");
+        }
+        if (open.isEmpty()) {
+            throw new IllegalArgumentException(state.inProgressCourseIds().isEmpty()
+                    ? "You have no courses left to plan. Check the graduation requirements with your advisor."
+                    : "Every course left is already in progress, so there is nothing to plan yet. "
+                            + "Import your transcript again once grades are out.");
+        }
+        store.updateExpectedGraduationIfProvided(studentId, input);
+
         int maxCredits = maxCredits(input);
 
         Set<String> satisfied = new java.util.HashSet<>(state.satisfiedCourseIds());
@@ -117,12 +128,6 @@ class StudentRoadmapService {
             warnings.add(0, count + (count == 1 ? " course is" : " courses are")
                     + " in progress: the plan gives each a target score. Import your transcript again once grades are out.");
         }
-        if (state.curriculumId() == null) {
-            warnings.add(0, "Choose your curriculum first; the plan is built from its courses.");
-        } else if (open.isEmpty()) {
-            warnings.add(0, "You have no courses left in your curriculum. Check graduation requirements with "
-                    + "your advisor.");
-        }
 
         int totalCredits = result.semesters().stream().mapToInt(semester -> semester.totalCredits()).sum();
         String planId = UUID.randomUUID().toString();
@@ -133,6 +138,23 @@ class StudentRoadmapService {
         roadmap = scored(studentId, roadmap);
         putVersion(studentId, StudentRoadmapVersionStore.SYSTEM, roadmap, null, false);
         return roadmap;
+    }
+
+    /** Above this many credits a term counts as heavy (the same limit the goal form uses). */
+    private static final int COMFORTABLE_CREDITS = 18;
+
+    GraduationOutlookDto graduationOutlook(UUID studentId) {
+        StudentAcademicState state = store.academicState(studentId);
+        List<PlannerCourse> open = store.openCourses(state);
+        Set<String> satisfied = new HashSet<>(state.satisfiedCourseIds());
+        satisfied.addAll(state.inProgressCourseIds());
+        String start = startTerm(state.latestRecordTerm(), LocalDate.now());
+        int maxCredits = defaultMaxCredits();
+        return new GraduationOutlookDto(start,
+                StudentRoadmapPlanner.earliestGraduationTerm(open, satisfied, start, maxCredits),
+                StudentRoadmapPlanner.earliestGraduationTerm(open, satisfied, start,
+                        Math.min(COMFORTABLE_CREDITS, maxCredits)),
+                open.stream().mapToInt(PlannerCourse::credits).sum(), maxCredits);
     }
 
     private int maxCredits(GenerateRoadmapDto input) {
@@ -153,6 +175,15 @@ class StudentRoadmapService {
                 versions.put(studentId, StudentRoadmapVersionStore.SYSTEM, legacy, null);
                 versions.activate(studentId, StudentRoadmapVersionStore.SYSTEM);
                 all = versions.all(studentId);
+            }
+        }
+        for (StudentRoadmapVersionStore.Version v : all) {
+            StudyRoadmapDto dated = StudentRoadmapVersionStore.SYSTEM.equals(v.kind())
+                    ? store.dated(studentId, v.roadmap()) : v.roadmap();
+            if (dated != v.roadmap()) {
+                versions.put(studentId, v.kind(), dated, v.basedOn());
+                all = versions.all(studentId);
+                break;
             }
         }
         String active = null;

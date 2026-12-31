@@ -264,6 +264,23 @@ class CurriculumSubstitutionServiceTest {
     }
 
     @Test
+    void progressSeparatesCreditsStillBeingStudiedFromCreditsLost() {
+        String record = "INSERT INTO student_course_records VALUES (?, ?, ?, ?, ?, ?, 1, 0)";
+        jdbc.update(record, UUID.randomUUID().toString(), studentId.toString(), csi105.toString(),
+                semesterId.toString(), 3, "FAILED");
+        jdbc.update(record, UUID.randomUUID().toString(), studentId.toString(), csi106.toString(),
+                semesterId.toString(), null, "IN_PROGRESS");
+        jdbc.update("INSERT INTO semester_summaries VALUES (?, ?, 9, 3, 4.8, 4.8, 'GOOD')",
+                studentId.toString(), semesterId.toString());
+
+        var term = new StudentAcademicService(jdbc).progress(studentId).semesters().get(0);
+
+        assertEquals(9, term.creditsEnrolled());
+        assertEquals(3, term.creditsEarned());
+        assertEquals(3, term.creditsInProgress());
+    }
+
+    @Test
     void theCurriculumCourseSatisfiedByIsResolvedForTheRecord() {
         declareReplacement(csi106, csi104, curriculumId);
 

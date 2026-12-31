@@ -7,6 +7,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -122,7 +123,7 @@ final class StudentRoadmapStore {
             return jdbc.query("""
                     SELECT sem.code FROM students s JOIN semesters sem ON sem.id = s.expected_graduation_semester_id
                     WHERE s.user_id = ?
-                    """, (rs, row) -> rs.getString(1), studentId.toString()).stream().findFirst().orElse(null);
+                    """, (rs, row) -> rs.getString(1), studentId.toString()).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
         } catch (Exception ex) {
             return null;
         }
@@ -208,7 +209,7 @@ final class StudentRoadmapStore {
         try {
             return jdbc.query("""
                     SELECT m.code FROM students s JOIN majors m ON m.id = s.major_id WHERE s.user_id = ?
-                    """, (rs, row) -> rs.getString(1), studentId).stream().findFirst().orElse(null);
+                    """, (rs, row) -> rs.getString(1), studentId).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
         } catch (Exception ex) {
             return null;
         }
@@ -469,7 +470,7 @@ final class StudentRoadmapStore {
         ensureSnapshotTable();
         try {
             String payload = jdbc.query("SELECT payload FROM student_roadmap_snapshots WHERE study_plan_id = ?",
-                    (rs, row) -> rs.getString(1), planId).stream().findFirst().orElse(null);
+                    (rs, row) -> rs.getString(1), planId).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
             return payload == null ? null : JSON.readValue(payload, StudyRoadmapDto.class);
         } catch (Exception ex) {
             log.debug("Could not read the roadmap snapshot for plan {}: {}", planId, ex.getMessage());
@@ -508,22 +509,51 @@ final class StudentRoadmapStore {
                 .stream().findFirst().orElse(null);
     }
 
-    /** Plans generated before snapshots existed: one block with every planned course. */
+    /** The roadmap itself, or one rebuilt from its plan when it was stored without the terms of its courses. */
+    StudyRoadmapDto dated(UUID studentId, StudyRoadmapDto roadmap) {
+        if (roadmap == null || roadmap.semesters().stream().allMatch(term -> term.semesterCode() != null)) {
+            return roadmap;
+        }
+        StudyRoadmapDto rebuilt = buildLegacy(roadmap.id(), studentId, roadmap.generatedAt());
+        return rebuilt.semesters().isEmpty() ? roadmap : rebuilt;
+    }
+
+    /**
+     * Plans without a snapshot, such as one made on the study plan page: the courses by term. A course sent with a
+     * roadmap carries its own term in the notes, the others are in the term of the plan.
+     */
     private StudyRoadmapDto buildLegacy(String planId, UUID studentId, String generatedAt) {
-        List<RoadmapCourseDto> courses = jdbc.query("""
+        Map<String, List<RoadmapCourseDto>> byTerm = new HashMap<>();
+        jdbc.query("""
                 SELECT c.id, c.code, c.name, spc.planned_credits, spc.priority, spc.notes,
-                       cat.name AS category_name
+                       cat.name AS category_name, s.code AS plan_term
                 FROM study_plan_courses spc JOIN courses c ON c.id = spc.course_id
+                JOIN study_plans sp ON sp.id = spc.study_plan_id JOIN semesters s ON s.id = sp.semester_id
                 LEFT JOIN course_categories cat ON cat.id = c.category_id WHERE spc.study_plan_id = ?
-                """, (rs, row) -> new RoadmapCourseDto(rs.getString("id"), rs.getString("code"),
-                rs.getString("name"), rs.getInt("planned_credits"), rs.getString("category_name"), true,
-                rs.getString("priority"), "PLANNED", rs.getString("notes"), List.of()), planId);
-        int credits = courses.stream().mapToInt(RoadmapCourseDto::credits).sum();
-        var semester = new RoadmapSemesterDto(1, null, "Planned courses", credits,
-                "PLANNED", courses, "Generate the roadmap again to see it term by term.");
+                ORDER BY c.code
+                """, rs -> {
+            String notes = rs.getString("notes");
+            String ownTerm = StudentRoadmapPlanner.normalizeTerm(notes);
+            String planTerm = StudentRoadmapPlanner.normalizeTerm(rs.getString("plan_term"));
+            byTerm.computeIfAbsent(ownTerm != null ? ownTerm : planTerm, term -> new ArrayList<>())
+                    .add(new RoadmapCourseDto(rs.getString("id"), rs.getString("code"),
+                            rs.getString("name"), rs.getInt("planned_credits"), rs.getString("category_name"), true,
+                            rs.getString("priority"), "PLANNED", ownTerm != null ? null : notes, List.of()));
+        }, planId);
+        List<String> terms = new ArrayList<>(byTerm.keySet());
+        terms.sort(Comparator.nullsLast(Comparator.comparing((String term) -> term.substring(2))
+                .thenComparing(term -> List.of("SP", "SU", "FA").indexOf(term.substring(0, 2)))));
+        List<RoadmapSemesterDto> semesters = new ArrayList<>();
+        for (String term : terms) {
+            List<RoadmapCourseDto> courses = byTerm.get(term);
+            semesters.add(new RoadmapSemesterDto(semesters.size() + 1, term,
+                    term == null ? "Planned courses" : StudentRoadmapPlanner.termTitle(term),
+                    courses.stream().mapToInt(RoadmapCourseDto::credits).sum(), "PLANNED", courses, null));
+        }
+        int credits = semesters.stream().mapToInt(RoadmapSemesterDto::totalCredits).sum();
         return new StudyRoadmapDto(planId, studentId.toString(), "Active Study Roadmap",
                 "Based on current academic plan and graduation guidelines.", generatedAt,
-                "RULE_BASED", null, 1, credits, List.of(semester));
+                "RULE_BASED", null, semesters.size(), credits, semesters);
     }
 
     private static boolean booleanValue(Object value) {

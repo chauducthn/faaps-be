@@ -43,6 +43,8 @@ class NfrConcurrentBookingReport5Test {
                     start_time TIME,
                     end_time TIME,
                     is_active BOOLEAN DEFAULT TRUE,
+                    effective_from DATE,
+                    effective_to DATE,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )

@@ -35,7 +35,7 @@ class AdvisorProactiveAdvisingServiceTest {
                 CREATE TABLE advising_sessions(
                   id VARCHAR(36) PRIMARY KEY, student_id VARCHAR(36), advisor_id VARCHAR(36),
                   session_type VARCHAR(20), consultation_mode VARCHAR(10),
-                  scheduled_at TIMESTAMP, started_at TIMESTAMP, ended_at TIMESTAMP,
+                  scheduled_at TIMESTAMP, started_at TIMESTAMP, ended_at TIMESTAMP, report_submitted_at TIMESTAMP,
                   location VARCHAR(255), meeting_link VARCHAR(500), meeting_link_source VARCHAR(20),
                   agenda TEXT, summary TEXT, status VARCHAR(30)
                 )
@@ -70,10 +70,21 @@ class AdvisorProactiveAdvisingServiceTest {
                 eq("Student One"),
                 eq("Advisor One"),
                 eq("Advising Appointment Scheduled"),
-                contains("https://meet.google.com/auto-xyz"));
+                // The room opens 15 minutes before the start, so the early mail points to FAAPS instead of the link.
+                org.mockito.ArgumentMatchers.argThat(text -> text.contains("opens 15 minutes before the start")
+                        && !text.contains("https://meet.google.com/auto-xyz")));
         Timestamp endedAt = jdbc.queryForObject(
                 "SELECT ended_at FROM advising_sessions WHERE id=?", Timestamp.class, result.sessionId());
         assertEquals(LocalDateTime.of(2026, 12, 10, 9, 30), endedAt.toLocalDateTime());
+    }
+
+    @Test
+    void anOutreachEmailOwesNoConsultationReport() {
+        ProactiveSessionResult sent = service.sendEmailAdvising(advisorId,
+                new AdvisorProactiveAdvisingService.EmailAdvisingRequest(studentId, "Attendance", "Please attend."));
+
+        assertNotNull(jdbc.queryForObject("SELECT report_submitted_at FROM advising_sessions WHERE id=?",
+                Timestamp.class, sent.sessionId()));
     }
 
     @Test

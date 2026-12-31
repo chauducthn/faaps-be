@@ -52,7 +52,8 @@ final class AdminUserImportLoader {
             CohortInfo info = new CohortInfo(rs.getString("id"), rs.getString("major_id"),
                     rs.getString("major_code"), rs.getString("version"), rs.getString("status"),
                     rs.getString("major_status"), rs.getInt("max_terms"));
-            cohorts.put(info.majorCode() + "|" + info.version(), info);
+            // Two majors may share a code (FLM programmes); keep the active cohort that has a curriculum.
+            cohorts.merge(info.majorCode() + "|" + info.version(), info, AdminUserImportLoader::better);
         });
         Map<String, String> semesters = new HashMap<>();
         jdbc.query("SELECT id, UPPER(code) AS code FROM semesters", rs -> {
@@ -62,6 +63,18 @@ final class AdminUserImportLoader {
                 "SELECT code FROM semesters WHERE start_date <= ? ORDER BY start_date DESC LIMIT 1",
                 String.class, Date.valueOf(LocalDate.now()));
         return new LoadedRefs(roleIds, emails, studentCodes, majorIds, cohorts, semesters, cur.isEmpty() ? null : cur.get(0));
+    }
+
+    static CohortInfo better(CohortInfo a, CohortInfo b) {
+        boolean activeA = isActive(a);
+        if (activeA != isActive(b)) {
+            return activeA ? a : b;
+        }
+        return b.maxTerms() > a.maxTerms() ? b : a;
+    }
+
+    private static boolean isActive(CohortInfo info) {
+        return "ACTIVE".equalsIgnoreCase(info.status()) && "ACTIVE".equalsIgnoreCase(info.majorStatus());
     }
 
     static String ensureSemester(JdbcTemplate jdbc, Map<String, String> semesters, String rawCode) {

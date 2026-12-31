@@ -104,9 +104,10 @@ class AppointmentStatusHelper {
         String notifTitle = "Appointment " + status;
         String notifMsg = "Your appointment has been marked as "
                 + status.toLowerCase(Locale.ROOT).replace('_', ' ')
-                + ". Scheduled for " + appointment.startTime()
-                + (appointment.consultationMode() == null ? "" : " (" + appointment.consultationMode() + ")")
-                + (appointment.meetingLink() == null ? "" : ". Join: " + appointment.meetingLink())
+                + ". Scheduled for " + SessionText.time(appointment.startTime())
+                + (appointment.consultationMode() == null ? "" : " (" + SessionText.mode(appointment.consultationMode()) + ")")
+                + (appointment.meetingLink() == null || !"ACCEPTED".equals(status) ? ""
+                        : ". The Join button opens 15 minutes before the start")
                 + (appointment.location() == null ? "" : ". Location: " + appointment.location());
         booking.notifyAppointmentUser(appointment.studentId(), notifTitle, notifMsg, appointmentId);
         return appointment;

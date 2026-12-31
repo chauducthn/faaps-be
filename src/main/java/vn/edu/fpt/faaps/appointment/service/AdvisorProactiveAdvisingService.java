@@ -59,12 +59,13 @@ public class AdvisorProactiveAdvisingService {
 
         notifyStudent(student.id(),
                 "New Advising Appointment Scheduled",
-                advisorName + " scheduled an advising session (" + type + ") on " + scheduledAt + ": " + agenda,
+                advisorName + " scheduled an advising session (" + SessionText.mode(mode) + ") on "
+                        + SessionText.time(scheduledAt) + ": " + agenda,
                 "/student/appointments");
 
-        String details = "Session type: " + type + "\nScheduled time: " + scheduledAt
+        String details = "Session type: " + SessionText.mode(mode) + "\nScheduled time: " + SessionText.time(scheduledAt)
                 + (location != null ? "\nLocation: " + location : "")
-                + (meetingLink != null ? "\nMeeting link: " + meetingLink : "")
+                + (meetingLink != null ? "\nGoogle Meet: open the appointment in FAAPS. The Join button opens 15 minutes before the start." : "")
                 + "\nAgenda: " + agenda;
         emailService.sendAdvisingMessage(student.email(), student.fullName(), advisorName, "Advising Appointment Scheduled", details);
 
@@ -94,11 +95,14 @@ public class AdvisorProactiveAdvisingService {
         String subject = request.subject().strip();
         String body = request.message().strip();
 
+        // The message is its own record. Without report_submitted_at the web app would treat
+        // the email as a finished meeting and lock the advisor out until a report is filed.
         jdbc.update("""
                 INSERT INTO advising_sessions
-                (id, student_id, advisor_id, session_type, scheduled_at, started_at, ended_at, agenda, summary, status)
-                VALUES (?, ?, ?, 'EMAIL', ?, ?, ?, ?, ?, 'COMPLETED')
-                """, sessionId, student.id(), advisorId.toString(),
+                (id, student_id, advisor_id, session_type, scheduled_at, started_at, ended_at, report_submitted_at,
+                 agenda, summary, status)
+                VALUES (?, ?, ?, 'EMAIL', ?, ?, ?, ?, ?, ?, 'COMPLETED')
+                """, sessionId, student.id(), advisorId.toString(), Timestamp.valueOf(now),
                 Timestamp.valueOf(now), Timestamp.valueOf(now), Timestamp.valueOf(now), subject, body);
 
         notifyStudent(student.id(), "Advising Email Sent: " + subject,

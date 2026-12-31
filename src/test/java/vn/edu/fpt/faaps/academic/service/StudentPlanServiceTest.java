@@ -1,5 +1,6 @@
 package vn.edu.fpt.faaps.academic.service;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -93,6 +94,19 @@ class StudentPlanServiceTest {
         Integer notifCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM notifications WHERE recipient_user_id = ?", Integer.class, advisorId.toString());
         assertEquals(1, notifCount);
+    }
+
+    @Test
+    void membershipAcceptsAChosenElectiveButNoOtherOutsideCourse() {
+        UUID chosen = UUID.randomUUID();
+        jdbc.update("INSERT INTO courses VALUES (?, 'DBS401', 'Database Security', 3)", chosen.toString());
+        String curriculum = jdbc.queryForObject("SELECT curriculum_version_id FROM students", String.class);
+        var validator = new StudentPlanPrerequisiteValidator(jdbc,
+                (student, course) -> student.equals(studentId) && course.equals(chosen));
+
+        assertDoesNotThrow(() -> validator.validateCurriculumMembership(studentId, curriculum, List.of(c1, chosen)));
+        assertThrows(IllegalArgumentException.class, () ->
+                validator.validateCurriculumMembership(UUID.randomUUID(), curriculum, List.of(chosen)));
     }
 
     @Test

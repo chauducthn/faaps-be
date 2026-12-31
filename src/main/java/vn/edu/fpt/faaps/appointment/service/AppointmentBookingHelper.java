@@ -35,21 +35,16 @@ class AppointmentBookingHelper {
         this.frontendUrl = frontendUrl.replaceAll("/$", "");
     }
 
-    /** The slot must sit inside one of the advisor's active weekly availability windows. */
+    /** The slot must sit inside one of the advisor's available hours, weekly or for that date. */
     private void requireWithinAvailability(String advisorId, LocalDateTime start, LocalDateTime end) {
-        int isoDay = start.getDayOfWeek().getValue();
         if (!start.toLocalDate().equals(end.toLocalDate())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The advisor is not available at that time");
         }
-        java.util.List<java.util.Map<String, Object>> windows = jdbc.queryForList("""
-                SELECT start_time, end_time FROM advisor_availability
-                WHERE advisor_id = ? AND is_active = TRUE AND (day_of_week = ? OR day_of_week = ?)
-                """, advisorId, java.time.DayOfWeek.of(isoDay).name(), String.valueOf(isoDay));
         java.time.LocalTime from = start.toLocalTime();
         java.time.LocalTime to = end.toLocalTime();
-        boolean inside = windows.stream().anyMatch(w ->
-                !from.isBefore(java.time.LocalTime.parse(String.valueOf(w.get("start_time"))))
-                        && !to.isAfter(java.time.LocalTime.parse(String.valueOf(w.get("end_time")))));
+        boolean inside = AppointmentAvailabilityHelper.hoursOn(jdbc, start.toLocalDate(), advisorId)
+                .getOrDefault(advisorId, java.util.List.of()).stream()
+                .anyMatch(w -> !from.isBefore(w.start()) && !to.isAfter(w.end()));
         if (!inside) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "The advisor is not available at that time");
         }
@@ -182,7 +177,7 @@ class AppointmentBookingHelper {
                 ? current.advisorId()
                 : current.studentId();
         notifyAppointmentUser(notifyRecipient, "Appointment Rescheduled",
-                "An appointment was rescheduled to " + newStart, appointmentId);
+                "An appointment was rescheduled to " + SessionText.time(newStart), appointmentId);
         return reads.appointment(appointmentId);
     }
 

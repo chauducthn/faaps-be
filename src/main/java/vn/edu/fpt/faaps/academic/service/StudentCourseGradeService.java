@@ -102,6 +102,7 @@ public class StudentCourseGradeService {
     /** {@link #save(UUID, UUID, Map)} with where the result goes when it reaches the transcript. */
     @Transactional
     public GradeSheet save(UUID studentId, UUID courseId, Map<String, BigDecimal> scores, RecordOptions options) {
+        oneSaveAtATime(studentId);
         CourseRow course = course(courseId.toString());
         GradingScheme scheme = GradingStructureParser.parse(course.gradingStructure());
         Map<String, BigDecimal> clean = new LinkedHashMap<>();
@@ -138,6 +139,7 @@ public class StudentCourseGradeService {
     @Transactional
     public GradeSheet saveOverall(UUID studentId, UUID courseId, BigDecimal finalScore, boolean passed,
             RecordOptions options) {
+        oneSaveAtATime(studentId);
         CourseRow course = course(courseId.toString());
         if (finalScore != null && (finalScore.signum() < 0 || finalScore.compareTo(BigDecimal.TEN) > 0)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The final mark is between 0 and 10");
@@ -350,20 +352,24 @@ public class StudentCourseGradeService {
         return rules.check(studentId, target.courseId(), target.semesterId(), block);
     }
 
+    /**
+     * Two saves of one student touch the same transcript rows and deadlock: the second waits here instead. This must
+     * be the first read of the transaction, so that it also sees what the first save stored.
+     */
+    private void oneSaveAtATime(UUID studentId) {
+        jdbc.query("SELECT user_id FROM students WHERE user_id = ? FOR UPDATE", rs -> { }, studentId.toString());
+    }
+
     /** Saves the block the student named for this course (kept for later edits); returns the block in effect. */
     private String rememberBlock(UUID studentId, String courseId, RecordOptions options) {
         if (options != null && options.blockCode() != null && !options.blockCode().isBlank()) {
             ensureTable();
             String block = options.blockCode().strip().toUpperCase(Locale.ROOT);
-            int updated = jdbc.update("""
-                    UPDATE student_course_grade_sheets SET block_code = ? WHERE student_id = ? AND course_id = ?
-                    """, block, studentId.toString(), courseId);
-            if (updated == 0) {
-                jdbc.update("""
-                        INSERT INTO student_course_grade_sheets (student_id, course_id, scores_json, block_code, updated_at)
-                        VALUES (?, ?, '{}', ?, CURRENT_TIMESTAMP)
-                        """, studentId.toString(), courseId, block);
-            }
+            jdbc.update("""
+                    INSERT INTO student_course_grade_sheets (student_id, course_id, scores_json, block_code, updated_at)
+                    VALUES (?, ?, '{}', ?, CURRENT_TIMESTAMP)
+                    ON DUPLICATE KEY UPDATE block_code = VALUES(block_code)
+                    """, studentId.toString(), courseId, block);
             return block;
         }
         return storedBlock(studentId, courseId);
@@ -451,16 +457,12 @@ public class StudentCourseGradeService {
             throw new IllegalStateException("Could not store the marks", ex);
         }
         // The database clock, like the transcript's own timestamps.
-        int updated = jdbc.update("""
-                UPDATE student_course_grade_sheets SET scores_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE student_id = ? AND course_id = ?
-                """, json, studentId.toString(), courseId);
-        if (updated == 0) {
-            jdbc.update("""
-                    INSERT INTO student_course_grade_sheets (student_id, course_id, scores_json, updated_at)
-                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                    """, studentId.toString(), courseId, json);
-        }
+        // One statement: an UPDATE that finds nothing locks the gap and deadlocks with a parallel INSERT.
+        jdbc.update("""
+                INSERT INTO student_course_grade_sheets (student_id, course_id, scores_json, updated_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                ON DUPLICATE KEY UPDATE scores_json = VALUES(scores_json), updated_at = CURRENT_TIMESTAMP
+                """, studentId.toString(), courseId, json);
     }
 
     private void ensureTable() {

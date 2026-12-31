@@ -52,6 +52,21 @@ class CourseLearningTaskServiceTest {
         assertFalse(jdbc.queryForObject("SELECT completed FROM course_learning_tasks", Boolean.class));
     }
 
+    /** A new Google account has a student row without a curriculum: this used to end as a server error. */
+    @Test
+    void savingAPlanWithoutACurriculumExplainsWhatIsMissing() {
+        String course = UUID.randomUUID().toString();
+        jdbc.execute("CREATE TABLE courses(id VARCHAR(36),status VARCHAR(20))");
+        jdbc.update("INSERT INTO courses VALUES (?,'ACTIVE')", course);
+        jdbc.execute("CREATE TABLE students(user_id VARCHAR(36),curriculum_version_id VARCHAR(36))");
+        jdbc.update("INSERT INTO students VALUES (?,NULL)", student.toString());
+        jdbc.execute("CREATE TABLE curriculum_courses(curriculum_version_id VARCHAR(36),course_id VARCHAR(36))");
+        var error = assertThrows(IllegalArgumentException.class, () -> new CourseLearningPlanService(jdbc).save(student,
+                UUID.fromString(course), null, List.of(new vn.edu.fpt.faaps.academic.dto.StudentPlanDtos.TaskInput(
+                        "Read chapter 1", null, null, null))));
+        assertTrue(error.getMessage().startsWith("Choose your curriculum first"));
+    }
+
     @Test
     void studentCannotChangeAnotherStudentsTask() {
         assertThrows(ResponseStatusException.class,

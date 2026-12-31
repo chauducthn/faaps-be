@@ -1,5 +1,6 @@
 package vn.edu.fpt.faaps.appointment.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -12,11 +13,17 @@ public class AppointmentDtos {
     public record AvailabilitySlotDto(
             @Min(1) @Max(7) int dayOfWeek,
             @NotBlank String startTime,
-            @NotBlank String endTime
-    ) {}
+            @NotBlank String endTime,
+            /** yyyy-MM-dd when the hours are for that day only; null = every week. */
+            String date
+    ) {
+        public AvailabilitySlotDto(int dayOfWeek, String startTime, String endTime) {
+            this(dayOfWeek, startTime, endTime, null);
+        }
+    }
 
     public record ConfigureAvailabilityDto(
-            @NotNull List<AvailabilitySlotDto> slots
+            @NotNull List<@Valid AvailabilitySlotDto> slots
     ) {}
 
     public record AvailableSlotDto(

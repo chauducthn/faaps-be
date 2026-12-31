@@ -13,7 +13,8 @@ import vn.edu.fpt.faaps.academic.dto.StudentPlanDtos.*;
 @Service
 public class CourseLearningPlanService {
     private final JdbcTemplate jdbc;
-    public CourseLearningPlanService(JdbcTemplate jdbc) { this.jdbc=jdbc; }
+    private final StudentElectives electives;
+    public CourseLearningPlanService(JdbcTemplate jdbc) { this.jdbc=jdbc; this.electives=new StudentElectives(jdbc); }
 
     public List<CoursePlan> list(UUID studentId) {
         return jdbc.query("""
@@ -53,7 +54,7 @@ public class CourseLearningPlanService {
         if(active==null||active==0) throw new IllegalArgumentException("Course not found");
         Integer allowed=jdbc.queryForObject("SELECT COUNT(*) FROM curriculum_courses WHERE curriculum_version_id=? AND course_id=?",
                 Integer.class,curriculumId(studentId),courseId.toString());
-        if(allowed==null||allowed==0) throw new IllegalArgumentException("Course is outside your curriculum");
+        if((allowed==null||allowed==0)&&!electives.contains(studentId,courseId)) throw new IllegalArgumentException("This course is not in your curriculum. Reload the page to get the current course list.");
         List<String> previous=jdbc.query("SELECT id FROM course_learning_plans WHERE student_id=? AND course_id=? ORDER BY version DESC LIMIT 1 FOR UPDATE",
                 (rs,row)->rs.getString(1),studentId.toString(),courseId.toString());
         int next=jdbc.queryForObject("SELECT COALESCE(MAX(version),0)+1 FROM course_learning_plans WHERE student_id=? AND course_id=?",
@@ -83,7 +84,9 @@ public class CourseLearningPlanService {
             if(t.description()!=null&&t.description().length()>10_000) throw new IllegalArgumentException("Task description is too long");
             if(t.resourceUrl()!=null&&t.resourceUrl().length()>1000) throw new IllegalArgumentException("Resource URL is too long");}
     }
-    private String curriculumId(UUID id){return jdbc.query("SELECT curriculum_version_id FROM students WHERE user_id=?",(rs,row)->rs.getString(1),id.toString()).stream().findFirst().orElseThrow(()->new IllegalArgumentException("Academic profile not assigned"));}
+    private String curriculumId(UUID id){return jdbc.query("SELECT curriculum_version_id FROM students WHERE user_id=?",(rs,row)->rs.getString(1),id.toString()).stream()
+            // A new account has the profile row but no curriculum yet: findFirst() fails on a null element.
+            .filter(java.util.Objects::nonNull).findFirst().orElseThrow(()->new IllegalArgumentException("Choose your curriculum first, then plan its courses."));}
     private void lockStudent(UUID id){if(jdbc.query("SELECT user_id FROM students WHERE user_id=? FOR UPDATE",(rs,row)->rs.getString(1),id.toString()).isEmpty()) throw new IllegalArgumentException("Your academic profile has not been assigned");}
 }
 

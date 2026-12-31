@@ -88,7 +88,8 @@ public class StudentFlmPreferencesService {
                     studentId.toString(), row.courseId(), row.semesterId(), row.attemptNumber(), row.courseCode());
         }
         String major = jdbc.query("SELECT m.code FROM students s LEFT JOIN majors m ON m.id=s.major_id WHERE s.user_id=?",
-                (rs, n) -> rs.getString(1), studentId.toString()).stream().findFirst().orElse(null);
+                (rs, n) -> rs.getString(1), studentId.toString()).stream()
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
         Stored before = loadStored(studentId);
         Stored after = reconcile(studentId, major, before);
         persist(studentId, after);

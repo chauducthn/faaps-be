@@ -55,7 +55,7 @@ public class AppointmentChatService {
                 SELECT m.id,m.session_id,m.sender_user_id,m.sender_role,m.invoked_by_user_id,m.content,m.created_at,
                        u.full_name AS sender_name, u.avatar_url AS sender_avatar_url
                 FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
-                WHERE m.session_id=? ORDER BY m.created_at ASC LIMIT 500
+                WHERE m.session_id=? ORDER BY m.created_at ASC, (m.sender_role='AI') ASC LIMIT 500
                 """, (rs, row) -> new Message(rs.getString("id"), rs.getString("session_id"),
                 rs.getString("sender_user_id"), rs.getString("sender_role"), rs.getString("sender_name"),
                 rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),
@@ -69,7 +69,7 @@ public class AppointmentChatService {
                 SELECT m.id,m.session_id,m.sender_user_id,m.sender_role,m.invoked_by_user_id,m.content,m.created_at,
                        u.full_name AS sender_name, u.avatar_url AS sender_avatar_url
                 FROM appointment_messages m LEFT JOIN users u ON u.id=m.sender_user_id
-                WHERE m.session_id=? ORDER BY m.created_at DESC LIMIT 100
+                WHERE m.session_id=? ORDER BY m.created_at DESC, (m.sender_role='AI') DESC LIMIT 100
                 """, (rs, row) -> new Message(rs.getString("id"), rs.getString("session_id"),
                 rs.getString("sender_user_id"), rs.getString("sender_role"), rs.getString("sender_name"),
                 rs.getString("sender_avatar_url"), rs.getString("invoked_by_user_id"), rs.getString("content"),

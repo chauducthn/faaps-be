@@ -81,4 +81,43 @@ class StudentRoadmapPlannerTest {
                 && t.courses().get(0).courseCode().equals("OJT202")));
         assertTrue(result.warnings().stream().anyMatch(w -> w.contains("out of reach")));
     }
+
+    /** A chain A -> B -> C -> D next to enough independent, earlier-semester courses to fill the first terms. */
+    private static List<PlannerCourse> chainBehindFillers() {
+        List<PlannerCourse> courses = new java.util.ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            courses.add(course("F" + i, 1, 5, List.of()));
+        }
+        courses.add(course("A", 3, 5, List.of()));
+        courses.add(course("B", 4, 5, List.of(List.of("A"))));
+        courses.add(course("C", 5, 5, List.of(List.of("B"))));
+        courses.add(course("D", 6, 5, List.of(List.of("C"))));
+        return courses;
+    }
+
+    @Test
+    void startsTheLongestPrerequisiteChainEarlyWhenTheTargetNeedsIt() {
+        PlannerResult result = StudentRoadmapPlanner.plan(new PlannerInput(chainBehindFillers(), Set.of(), "SP2027",
+                "SP2028", 15, null, null, null, 0));
+        assertEquals("SP2028", result.goalCheck().projectedGraduationTerm());
+        assertEquals(Boolean.TRUE, result.goalCheck().onTrack());
+        assertTrue(result.semesters().get(0).courses().stream().anyMatch(c -> c.courseCode().equals("A")));
+        assertTrue(result.semesters().stream().allMatch(t -> t.totalCredits() <= 15));
+    }
+
+    @Test
+    void theEarliestTermIsAlwaysReachableAsATarget() {
+        List<PlannerCourse> courses = new java.util.ArrayList<>(chainBehindFillers());
+        courses.add(new PlannerCourse("OJT202", "OJT202", "On the job training", 10, null, true, 5, false, null,
+                List.of(), List.of()));
+        String earliest = StudentRoadmapPlanner.earliestGraduationTerm(courses, Set.of(), "SP2027", 15);
+        assertEquals("SU2028", earliest);
+        for (String target : List.of(earliest, "FA2028", "SP2029")) {
+            PlannerResult result = StudentRoadmapPlanner.plan(new PlannerInput(courses, Set.of(), "SP2027", target,
+                    15, null, null, null, 0));
+            assertEquals(Boolean.TRUE, result.goalCheck().onTrack(), target);
+            assertTrue(result.semesters().stream().filter(t -> t.courses().stream()
+                    .anyMatch(c -> c.courseCode().equals("OJT202"))).allMatch(t -> t.courses().size() == 1));
+        }
+    }
 }

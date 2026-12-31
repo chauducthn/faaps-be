@@ -31,7 +31,8 @@ final class AiCourseResources {
     private static final Pattern COURSE_CODE_RE = Pattern.compile("\\b([A-Za-z]{2,4}\\d{2,3}[a-zA-Z]?)\\b");
     private static final Pattern RESOURCE_WORDS = Pattern.compile(
             "tài liệu|tai lieu|giáo trình|giao trinh|syllabus|đề cương|de cuong|link|tham khảo|tham khao|học liệu|"
-                    + "nguồn|resource|material|document|slide|ebook|sách|sach|bài giảng|khóa học online",
+                    + "nguồn|nguon|học ở đâu|hoc o dau|kênh học|kenh hoc|youtube|tutorial|"
+                    + "resource|material|document|slide|ebook|sách|sach|bài giảng|khóa học online",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final int MAX_COURSES = 4;
     private static final int MAX_ATTACHMENTS = 12;
@@ -110,9 +111,9 @@ final class AiCourseResources {
             return "";
         }
         StringBuilder sb = new StringBuilder("FAAPS RESOURCES YOU CAN SHARE (verified links; cite them as Markdown ")
-                .append("links when relevant, they are also shown to the student as attachments). Do not type any ")
-                .append("other URL yourself: external pages you find with Google Search are attached automatically, ")
-                .append("so describe them by name (book, course, channel, site) instead of writing their links:\n");
+                .append("links when relevant, they are also shown to the student as attachments). Never invent or ")
+                .append("guess URLs from memory: only include a link if it is in this verified list or came directly ")
+                .append("from a live web search tool/plugin result in this turn:\n");
         for (AiChatAttachmentDto r : resources) {
             sb.append("- [").append(r.kind()).append("] ").append(r.title()).append(": ").append(r.url());
             if (r.description() != null && !r.description().isBlank()) {

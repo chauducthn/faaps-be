@@ -52,11 +52,22 @@ class RoadmapPlacementSyncTest {
         // An old "removed from the Draft" marker that kept PMG201c in the Course Pool.
         jdbc.update("INSERT INTO student_block_placements VALUES (?, 'PMG201C', 99, 'NONE', 'EXCLUDED', NULL, CURRENT_TIMESTAMP)",
                 studentId.toString());
-        sync = new RoadmapPlacementSync(jdbc, null);
+        sync = new RoadmapPlacementSync(jdbc, null, () -> java.time.LocalDate.of(2026, 12, 29));
     }
 
     private static RoadmapCourseDto course(String code) {
         return new RoadmapCourseDto(code, code, code, 3, null, true, "HIGH", "PLANNED", null, List.of());
+    }
+
+    /** The transcript stops at FA2026 but it is already October 2027: the Draft is SP2028, not the past SP2027. */
+    @Test
+    void aTranscriptThatIsBehindStillFillsTheDraft() {
+        sync = new RoadmapPlacementSync(jdbc, null, () -> java.time.LocalDate.of(2027, 10, 10));
+        var roadmap = new StudyRoadmapDto("r", studentId.toString(), "t", "s", "now", "m", null, 2, 6, List.of(
+                new RoadmapSemesterDto(1, "SP2028", "SP2028", 3, "PLANNED", List.of(course("PMG201c")), null),
+                new RoadmapSemesterDto(2, "SU2028", "SU2028", 3, "PLANNED", List.of(course("SWD392")), null)));
+        assertEquals(List.of(new RoadmapPlacementSync.Placement("PMG201C", 99, "SP2028"),
+                new RoadmapPlacementSync.Placement("SWD392", 8, "SU2028")), sync.plan(studentId, roadmap));
     }
 
     @Test

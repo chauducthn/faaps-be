@@ -27,6 +27,7 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.AiConversationDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.AiMessageFeedbackDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.CreateAiConversationDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GenerateRoadmapDto;
+import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GraduationOutlookDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapVersionsDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.SaveCustomRoadmapDto;
 import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.SelectRoadmapVersionDto;
@@ -166,6 +167,12 @@ public class StudentAiController {
             @AuthenticationPrincipal AuthSession student,
             @RequestBody(required = false) GenerateRoadmapDto dto) {
         return studentAiService.generateRoadmap(student.id(), dto != null ? dto : new GenerateRoadmapDto(null, null));
+    }
+
+    /** The graduation terms the student can reach, for the goal form. */
+    @GetMapping("/roadmap/graduation-outlook")
+    public GraduationOutlookDto getGraduationOutlook(@AuthenticationPrincipal AuthSession student) {
+        return studentAiService.graduationOutlook(student.id());
     }
 
     /** The SYSTEM, AI and CUSTOM roadmap versions, and the one the student follows. */

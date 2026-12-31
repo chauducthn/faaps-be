@@ -45,11 +45,13 @@ public class AppointmentReadRepository {
 
     public List<AvailabilitySlotDto> availability(UUID advisorId) {
         return jdbc.query("""
-                SELECT day_of_week, start_time, end_time FROM advisor_availability
-                WHERE advisor_id = ? AND is_active = TRUE ORDER BY start_time
+                SELECT day_of_week, start_time, end_time, effective_from FROM advisor_availability
+                WHERE advisor_id = ? AND is_active = TRUE AND (effective_to IS NULL OR effective_to >= ?)
+                ORDER BY effective_from, start_time
                 """, (rs, row) -> new AvailabilitySlotDto(dayOfWeek(rs.getString("day_of_week")),
-                time(rs.getTime("start_time"), "08:00"), time(rs.getTime("end_time"), "17:00")),
-                advisorId.toString());
+                time(rs.getTime("start_time"), "08:00"), time(rs.getTime("end_time"), "17:00"),
+                rs.getDate("effective_from") == null ? null : rs.getDate("effective_from").toLocalDate().toString()),
+                advisorId.toString(), java.sql.Date.valueOf(java.time.LocalDate.now()));
     }
 
     public List<AdvisorAppointmentDto> advisorAppointments(UUID advisorId, LocalDateTime from, LocalDateTime to) {

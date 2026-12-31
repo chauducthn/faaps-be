@@ -334,6 +334,21 @@ public class StudentAiDtos {
     }
 
     /**
+     * Which graduation terms a student can really reach, from the same planner that builds the roadmap, so the goal
+     * form never offers a term the plan cannot meet.
+     */
+    public record GraduationOutlookDto(
+            /** The first term the student can still register. */
+            String startTerm,
+            /** The shortest valid plan at the credit limit; null when no course is left. */
+            String earliestTerm,
+            /** The shortest valid plan at a comfortable load. */
+            String recommendedTerm,
+            int remainingCredits,
+            int maxCreditsPerTerm
+    ) {}
+
+    /**
      * The roadmap versions of a student: the system plan, the AI refinement of it and the student's own edit.
      * {@code activeKind} is the version the student chose to follow (SYSTEM, AI or CUSTOM).
      */

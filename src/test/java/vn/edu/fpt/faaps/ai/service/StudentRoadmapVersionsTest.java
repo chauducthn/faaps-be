@@ -51,6 +51,44 @@ class StudentRoadmapVersionsTest {
     }
 
     @Test
+    void withoutACurriculumTheStudentIsToldWhatIsMissingAndKeepsTheirRoadmap() {
+        StudyRoadmapDto before = service.generateRoadmap(studentId, new GenerateRoadmapDto(null, 20));
+        jdbc.update("UPDATE students SET curriculum_version_id = NULL");
+
+        var error = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> service.generateRoadmap(studentId, new GenerateRoadmapDto(null, 20)));
+
+        assertTrue(error.getMessage().startsWith("Choose your curriculum first"));
+        assertEquals(before.id(), service.getRoadmap(studentId).id());
+    }
+
+    @Test
+    void aPlanWithoutASnapshotKeepsTheTermsOfItsCourses() {
+        String planId = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO study_plans (id, student_id, semester_id, version, is_current, plan_type,
+                    total_credits_planned, status) SELECT ?, ?, id, 1, TRUE, 'REGULAR', 6, 'APPROVED' FROM semesters
+                """, planId, studentId.toString());
+        // PRO192 is tagged with its own term, PRF192 falls back to the term of the plan (SP2026).
+        jdbc.update("""
+                INSERT INTO study_plan_courses (id, study_plan_id, course_id, planned_credits, priority, notes)
+                SELECT RANDOM_UUID(), ?, id, 3, 'MEDIUM', CASE code WHEN 'PRO192' THEN 'FA2026' END FROM courses
+                """, planId);
+
+        var semesters = service.roadmapVersions(studentId).system().semesters();
+
+        assertEquals(List.of("SP2026", "FA2026"), semesters.stream().map(RoadmapSemesterDto::semesterCode).toList());
+        assertEquals("PRF192", semesters.get(0).courses().get(0).courseCode());
+        assertEquals("PRO192", semesters.get(1).courses().get(0).courseCode());
+
+        // A version stored before terms were kept is dated the next time it is read.
+        jdbc.update("UPDATE student_roadmap_versions SET payload = REPLACE(REPLACE(payload, '\"SP2026\"', 'null'), "
+                + "'\"FA2026\"', 'null')");
+        assertEquals(List.of("SP2026", "FA2026"), service.roadmapVersions(studentId).system().semesters().stream()
+                .map(RoadmapSemesterDto::semesterCode).toList());
+    }
+
+    @Test
     void theAiVersionIsRepairedAndKeptBesideTheSystemVersion() {
         service.generateRoadmap(studentId, new GenerateRoadmapDto(null, 20));
         String first = service.roadmapVersions(studentId).system().semesters().get(0).semesterCode();

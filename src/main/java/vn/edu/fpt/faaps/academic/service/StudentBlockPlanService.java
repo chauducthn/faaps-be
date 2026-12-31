@@ -93,18 +93,14 @@ public class StudentBlockPlanService {
     }
 
     private void upsertOne(UUID studentId, String code, int sem, String block, String mode, String note) {
-        int updated = jdbc.update("""
-                UPDATE student_block_placements
-                SET semester_number = ?, block_code = ?, plan_mode = ?, note = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE student_id = ? AND course_code = ?
-                """, sem, block, mode, note, studentId.toString(), code);
-        if (updated == 0) {
-            jdbc.update("""
-                    INSERT INTO student_block_placements
-                        (student_id, course_code, semester_number, block_code, plan_mode, note)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, studentId.toString(), code, sem, block, mode, note);
-        }
+        // One statement: an UPDATE that finds nothing locks the gap and deadlocks with a parallel INSERT.
+        jdbc.update("""
+                INSERT INTO student_block_placements
+                    (student_id, course_code, semester_number, block_code, plan_mode, note, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON DUPLICATE KEY UPDATE semester_number = VALUES(semester_number), block_code = VALUES(block_code),
+                    plan_mode = VALUES(plan_mode), note = VALUES(note), updated_at = CURRENT_TIMESTAMP
+                """, studentId.toString(), code, sem, block, mode, note);
     }
 
     @Transactional
@@ -147,7 +143,7 @@ public class StudentBlockPlanService {
     public Map<String, List<String>> curriculumEquivalents(UUID studentId) {
         String curriculumVersionId = jdbc.queryForList(
                 "SELECT curriculum_version_id FROM students WHERE user_id = ?", String.class, studentId.toString())
-                .stream().findFirst().filter(id -> id != null && !id.isBlank()).orElse(null);
+                .stream().filter(id -> id != null && !id.isBlank()).findFirst().orElse(null);
         if (curriculumVersionId == null) return Map.of();
         return substitutions.curriculumEquivalents(studentId, curriculumVersionId);
     }

@@ -40,6 +40,13 @@ public class ApiErrorHandler {
         return ResponseEntity.badRequest().body(ApiError.of("INVALID_REQUEST", "Request parameters or body are invalid"));
     }
 
+    /** Two saves met on the same rows and the database dropped one: nothing was stored, so trying again is safe. */
+    @ExceptionHandler(org.springframework.dao.PessimisticLockingFailureException.class)
+    public ResponseEntity<ApiError> saveCollision(org.springframework.dao.PessimisticLockingFailureException exception) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiError.of("CONFLICT", "Another change was being saved at the same time. Please try again."));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> invalidArgument(IllegalArgumentException exception) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)

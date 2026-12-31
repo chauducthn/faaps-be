@@ -26,6 +26,8 @@ public class GeminiGateway {
 
     private static final URI GEMINI_BASE = URI.create("https://generativelanguage.googleapis.com/v1beta/models/");
     private static final URI OPENROUTER_URL = URI.create("https://openrouter.ai/api/v1/chat/completions");
+    private static final List<Map<String, Object>> OPENROUTER_WEB_PLUGINS =
+            List.of(Map.of("id", "web", "max_results", 5));
 
     /**
      * Fallback used when the configured model is missing or has been retired by Google.
@@ -83,6 +85,23 @@ public class GeminiGateway {
         return generate(req, true);
     }
 
+    /**
+     * Sends a provider call, once more when the connection breaks before any reply came (for example OpenRouter
+     * resetting an HTTP/2 stream). Without it one network hiccup shows the student "AI is unavailable".
+     * A timeout is not repeated: the student has already waited that long.
+     */
+    private <T> HttpResponse<T> send(HttpRequest http, HttpResponse.BodyHandler<T> handler)
+            throws java.io.IOException, InterruptedException {
+        try {
+            return client.send(http, handler);
+        } catch (java.net.http.HttpTimeoutException ex) {
+            throw ex;
+        } catch (java.io.IOException ex) {
+            log.warn("The connection to {} broke before a reply ({}); calling again.", http.uri().getHost(), ex.toString());
+            return client.send(http, handler);
+        }
+    }
+
     /** Admin "Test connection": calls exactly the configured model, so a retired model is reported, not hidden. */
     Reply generateExact(Request req) {
         return generate(req, false);
@@ -91,7 +110,14 @@ public class GeminiGateway {
     private Reply generate(Request req, boolean retryRetiredModel) {
         String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
         if ("OPENROUTER".equals(provider)) {
-            return callOpenRouter(req);
+            Reply reply = callOpenRouter(req);
+            if (req.webSearch() && reply.fallback() && reply.httpStatus() != 401 && reply.httpStatus() != 403
+                    && reply.httpStatus() != 404) {
+                log.warn("OpenRouter call with web search failed ({}); retrying without web search.",
+                        reply.errorMessage());
+                return callOpenRouter(req.withoutWebSearch());
+            }
+            return reply;
         }
         String model = resolveGeminiModel(req.model());
         Reply reply = callGemini(req, model);
@@ -132,7 +158,15 @@ public class GeminiGateway {
         }
         String provider = req.provider() == null ? "GEMINI" : req.provider().strip().toUpperCase(Locale.ROOT);
         if ("OPENROUTER".equals(provider)) {
-            return openRouterWithTools(req, List.of(), (n, a) -> Map.of(), onDelta);
+            Reply reply = openRouterWithTools(req, List.of(), (n, a) -> Map.of(), onDelta);
+            if (req.webSearch() && reply.fallback() && reply.httpStatus() != 401 && reply.httpStatus() != 403
+                    && reply.httpStatus() != 404) {
+                log.warn("OpenRouter stream call with web search failed ({}); retrying without web search.",
+                        reply.errorMessage());
+                onDelta.accept(null);
+                return openRouterWithTools(req.withoutWebSearch(), List.of(), (n, a) -> Map.of(), onDelta);
+            }
+            return reply;
         }
         String model = resolveGeminiModel(req.model());
         Reply reply = callGeminiStream(req, model, onDelta);
@@ -176,7 +210,7 @@ public class GeminiGateway {
                     .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
                     .header("Content-Type", "application/json").header("x-goog-api-key", apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-            HttpResponse<java.util.stream.Stream<String>> response = client.send(http, HttpResponse.BodyHandlers.ofLines());
+            HttpResponse<java.util.stream.Stream<String>> response = send(http, HttpResponse.BodyHandlers.ofLines());
             if (response.statusCode() != 200) {
                 String body = response.body().collect(java.util.stream.Collectors.joining("\n"));
                 return Reply.failed("Google AI Studio HTTP " + response.statusCode() + ": "
@@ -250,7 +284,7 @@ public class GeminiGateway {
                     .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
                     .header("Content-Type", "application/json").header("x-goog-api-key", apiKey)
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-            HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = send(http, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 return httpFailure("Google AI Studio", model, response);
             }
@@ -347,7 +381,7 @@ public class GeminiGateway {
                         .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
                         .header("Content-Type", "application/json").header("x-goog-api-key", apiKey)
                         .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-                HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> response = send(http, HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() != 200) {
                     Reply failure = httpFailure("Google AI Studio", model, response);
                     if (failure.rateLimited() && waits == 0 && failure.retryAfterSeconds() > 0
@@ -432,6 +466,57 @@ public class GeminiGateway {
             }
         }
         return new WebSources(pages, queries);
+    }
+
+    /** Pages OpenRouter's web search plugin returned via {@code annotations} ({@code url_citation}) or {@code citations}. */
+    static WebSources openRouterWebSources(JsonNode message, JsonNode root) {
+        List<WebSource> pages = new ArrayList<>();
+        java.util.Set<String> seenUrls = new java.util.HashSet<>();
+        if (message != null) {
+            for (JsonNode ann : message.path("annotations")) {
+                JsonNode cite = ann.path("url_citation").isObject() ? ann.path("url_citation") : ann;
+                addOpenRouterWebSource(pages, seenUrls,
+                        cite.path("url").asText(""), cite.path("title").asText(""));
+            }
+            addOpenRouterCitations(pages, seenUrls, message.path("citations"));
+        }
+        if (root != null) {
+            addOpenRouterCitations(pages, seenUrls, root.path("citations"));
+        }
+        return pages.isEmpty() ? WebSources.NONE : new WebSources(pages, List.of());
+    }
+
+    private static void addOpenRouterCitations(List<WebSource> pages, java.util.Set<String> seenUrls,
+            JsonNode citations) {
+        if (citations == null || !citations.isArray()) return;
+        for (JsonNode c : citations) {
+            if (c.isTextual()) {
+                addOpenRouterWebSource(pages, seenUrls, c.asText(""), "");
+            } else if (c.isObject()) {
+                addOpenRouterWebSource(pages, seenUrls, c.path("url").asText(""), c.path("title").asText(""));
+            }
+        }
+    }
+
+    private static void addOpenRouterWebSource(List<WebSource> pages, java.util.Set<String> seenUrls,
+            String rawUrl, String rawTitle) {
+        if (pages.size() >= 6 || rawUrl == null) return;
+        String url = rawUrl.strip();
+        if (!(url.startsWith("https://") || url.startsWith("http://")) || !seenUrls.add(url)) {
+            return;
+        }
+        String title = rawTitle == null ? "" : rawTitle.strip();
+        if (title.isEmpty()) {
+            try {
+                String host = URI.create(url).getHost();
+                title = host != null && !host.isBlank()
+                        ? (host.startsWith("www.") ? host.substring(4) : host)
+                        : url;
+            } catch (Exception ignored) {
+                title = url;
+            }
+        }
+        pages.add(new WebSource(title, url));
     }
 
     /**
@@ -601,13 +686,16 @@ public class GeminiGateway {
             if (req.temperature() != null) payload.put("temperature", req.temperature());
             if (req.maxTokens() != null && req.maxTokens() > 0) payload.put("max_tokens", req.maxTokens());
             if (openRouterReasoning(req.reasoning()) != null) payload.put("reasoning", openRouterReasoning(req.reasoning()));
+            if (req.webSearch() && !model.toLowerCase(Locale.ROOT).endsWith(":online")) {
+                payload.put("plugins", OPENROUTER_WEB_PLUGINS);
+            }
 
             HttpRequest http = HttpRequest.newBuilder(openRouterUrl)
                     .timeout(Duration.ofSeconds(safeTimeout(req.timeoutSeconds())))
                     .header("Content-Type", "application/json").header("Authorization", "Bearer " + apiKey)
                     .header("HTTP-Referer", "https://faaps.fpt.edu.vn").header("X-Title", "FAAPS Academic Advising")
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
-            HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = send(http, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 String error = "OpenRouter HTTP " + response.statusCode() + ": "
                         + statusHint(response.statusCode(), model).replace("; try " + GEMINI_FALLBACK_MODEL, "")
@@ -616,13 +704,15 @@ public class GeminiGateway {
                 return Reply.failed(error, response.statusCode());
             }
             JsonNode root = json.readTree(response.body());
-            String text = root.path("choices").path(0).path("message").path("content").asText("");
+            JsonNode message = root.path("choices").path(0).path("message");
+            String text = message.path("content").asText("");
             if (text.isBlank()) {
                 return Reply.unavailable("Empty response from OpenRouter.");
             }
             JsonNode usage = root.path("usage");
             return new Reply(text, false,
-                    usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0), null);
+                    usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0), null, 0,
+                    openRouterWebSources(message, root));
         } catch (Exception ex) {
             return Reply.unavailable("OpenRouter error: " + ex.getMessage());
         }
@@ -663,6 +753,9 @@ public class GeminiGateway {
                 if (req.temperature() != null) payload.put("temperature", req.temperature());
                 if (req.maxTokens() != null && req.maxTokens() > 0) payload.put("max_tokens", req.maxTokens());
                 if (openRouterReasoning(req.reasoning()) != null) payload.put("reasoning", openRouterReasoning(req.reasoning()));
+                if (req.webSearch() && !model.toLowerCase(Locale.ROOT).endsWith(":online")) {
+                    payload.put("plugins", OPENROUTER_WEB_PLUGINS);
+                }
                 if (round < MAX_TOOL_ROUNDS && !functions.isEmpty()) {
                     payload.put("tools", functions);
                 }
@@ -675,6 +768,7 @@ public class GeminiGateway {
                         .header("HTTP-Referer", "https://faaps.fpt.edu.vn").header("X-Title", "FAAPS Academic Advising")
                         .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build();
                 JsonNode message;
+                JsonNode roundRoot = null;
                 if (onDelta != null) {
                     StreamedRound streamed = streamOpenRouterRound(http, model, onDelta);
                     if (streamed.failure() != null) {
@@ -687,7 +781,7 @@ public class GeminiGateway {
                         onDelta.accept(null);
                     }
                 } else {
-                    HttpResponse<String> response = client.send(http, HttpResponse.BodyHandlers.ofString());
+                    HttpResponse<String> response = send(http, HttpResponse.BodyHandlers.ofString());
                     if (response.statusCode() != 200) {
                         String error = "OpenRouter HTTP " + response.statusCode() + ": "
                                 + statusHint(response.statusCode(), model).replace("; try " + GEMINI_FALLBACK_MODEL, "")
@@ -695,10 +789,10 @@ public class GeminiGateway {
                         log.warn("OpenRouter tool call failed for model {}: {}", model, error);
                         return Reply.failed(error, response.statusCode());
                     }
-                    JsonNode root = json.readTree(response.body());
-                    promptTokens += root.path("usage").path("prompt_tokens").asInt(0);
-                    completionTokens += root.path("usage").path("completion_tokens").asInt(0);
-                    message = root.path("choices").path(0).path("message");
+                    roundRoot = json.readTree(response.body());
+                    promptTokens += roundRoot.path("usage").path("prompt_tokens").asInt(0);
+                    completionTokens += roundRoot.path("usage").path("completion_tokens").asInt(0);
+                    message = roundRoot.path("choices").path(0).path("message");
                 }
                 JsonNode calls = message.path("tool_calls");
                 if (!calls.isArray() || calls.isEmpty()) {
@@ -706,7 +800,8 @@ public class GeminiGateway {
                     if (text.isBlank()) {
                         return Reply.unavailable("Empty response from OpenRouter.");
                     }
-                    return new Reply(text, false, promptTokens, completionTokens, null);
+                    return new Reply(text, false, promptTokens, completionTokens, null, 0,
+                            openRouterWebSources(message, roundRoot));
                 }
                 // Send the model's own turn back as it came (tool calls, reasoning details), then each result.
                 messages.add(json.convertValue(message, Map.class));
@@ -741,7 +836,7 @@ public class GeminiGateway {
      */
     private StreamedRound streamOpenRouterRound(HttpRequest http, String model,
             java.util.function.Consumer<String> onDelta) throws Exception {
-        HttpResponse<java.util.stream.Stream<String>> response = client.send(http, HttpResponse.BodyHandlers.ofLines());
+        HttpResponse<java.util.stream.Stream<String>> response = send(http, HttpResponse.BodyHandlers.ofLines());
         if (response.statusCode() != 200) {
             String body;
             try (var lines = response.body()) {
@@ -756,6 +851,8 @@ public class GeminiGateway {
         StringBuilder text = new StringBuilder();
         Map<Integer, com.fasterxml.jackson.databind.node.ObjectNode> calls = new java.util.TreeMap<>();
         Map<String, com.fasterxml.jackson.databind.node.ObjectNode> reasoning = new LinkedHashMap<>();
+        List<JsonNode> annotations = new ArrayList<>();
+        List<JsonNode> citations = new ArrayList<>();
         int prompt = 0;
         int completion = 0;
         String streamError = null;
@@ -773,7 +870,17 @@ public class GeminiGateway {
                     prompt = chunk.path("usage").path("prompt_tokens").asInt(prompt);
                     completion = chunk.path("usage").path("completion_tokens").asInt(completion);
                 }
-                JsonNode delta = chunk.path("choices").path(0).path("delta");
+                for (JsonNode cit : chunk.path("citations")) {
+                    citations.add(cit);
+                }
+                JsonNode choice = chunk.path("choices").path(0);
+                JsonNode delta = choice.path("delta");
+                for (JsonNode ann : delta.path("annotations")) {
+                    annotations.add(ann);
+                }
+                for (JsonNode ann : choice.path("message").path("annotations")) {
+                    annotations.add(ann);
+                }
                 String piece = delta.path("content").isTextual() ? delta.path("content").asText() : "";
                 if (!piece.isEmpty()) {
                     text.append(piece);
@@ -826,6 +933,14 @@ public class GeminiGateway {
         if (!reasoning.isEmpty()) {
             var array = message.putArray("reasoning_details");
             reasoning.values().forEach(array::add);
+        }
+        if (!annotations.isEmpty()) {
+            var array = message.putArray("annotations");
+            annotations.forEach(array::add);
+        }
+        if (!citations.isEmpty()) {
+            var array = message.putArray("citations");
+            citations.forEach(array::add);
         }
         return new StreamedRound(message, prompt, completion, !text.isEmpty(), null);
     }

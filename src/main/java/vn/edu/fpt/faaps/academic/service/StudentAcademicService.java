@@ -4,9 +4,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -114,15 +116,26 @@ public class StudentAcademicService {
     }
 
     /**
-     * The student's progress. Completed requirements are counted by the same matcher
-     * that marks the curriculum cards, so the two never disagree.
+     * The student's progress. It counts the courses the curriculum page lists, with the
+     * student's own electives in place of the placeholders, and marks them with the same
+     * matcher, so the two never disagree.
      */
     public Progress progress(UUID studentId) {
         Progress base = queries.progress(studentId);
         Curriculum curr = queries.curriculum(studentId);
         if (curr == null || curr.id() == null) return base;
-        int completed = substitutions.passedCurriculumCourseCount(studentId, curr.id());
-        return new Progress(base.requiredCredits(), base.earnedCredits(), base.curriculumCourses(),
+        List<CurriculumCourse> listed = flmPreferences.apply(studentId, curr.majorCode(),
+                queries.curriculumCourses(studentId));
+        Set<String> metCourseIds = new HashSet<>();
+        substitutions.satisfiedCurriculumCourses(studentId, curr.id())
+                .forEach(s -> metCourseIds.add(s.curriculumCourseId()));
+        Set<String> passedCodes = new HashSet<>();
+        for (TranscriptRow row : queries.transcript(studentId)) {
+            if ("PASSED".equals(row.status()) || "EXEMPTED".equals(row.status())) passedCodes.add(row.courseCode());
+        }
+        int completed = (int) listed.stream()
+                .filter(c -> metCourseIds.contains(c.courseId()) || passedCodes.contains(c.code())).count();
+        return new Progress(base.requiredCredits(), base.earnedCredits(), listed.size(),
                 base.currentGpa(), completed, base.semesters());
     }
 
@@ -227,7 +240,7 @@ public class StudentAcademicService {
     }
 
     public record SemesterSummary(String code, String name, int creditsEnrolled, int creditsEarned,
-            BigDecimal semesterGpa, BigDecimal cumulativeGpa, String standing) {
+            int creditsInProgress, BigDecimal semesterGpa, BigDecimal cumulativeGpa, String standing) {
     }
 
     public record Progress(int requiredCredits, int earnedCredits, int curriculumCourses,

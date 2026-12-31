@@ -321,6 +321,10 @@ public class StudentAiService {
         return roadmaps.generate(studentId, dto);
     }
 
+    public vn.edu.fpt.faaps.ai.dto.StudentAiDtos.GraduationOutlookDto graduationOutlook(UUID studentId) {
+        return roadmaps.graduationOutlook(studentId);
+    }
+
     public vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapVersionsDto roadmapVersions(UUID studentId) {
         return roadmaps.versions(studentId);
     }

@@ -128,12 +128,16 @@ final class StudentAcademicQueryRepository {
                 Integer.class, p.curriculumVersionId());
         List<SemesterSummary> semesters = jdbc.query("""
                 SELECT sem.code, sem.name, ss.total_credits_enrolled, ss.total_credits_earned,
-                       ss.semester_gpa, ss.cumulative_gpa, ss.academic_standing
+                       ss.semester_gpa, ss.cumulative_gpa, ss.academic_standing,
+                       (SELECT COALESCE(SUM(c.credits), 0) FROM student_course_records r
+                          JOIN courses c ON c.id = r.course_id
+                         WHERE r.student_id = ss.student_id AND r.semester_id = ss.semester_id
+                           AND r.status = 'IN_PROGRESS') AS credits_in_progress
                 FROM semester_summaries ss JOIN semesters sem ON sem.id = ss.semester_id
                 WHERE ss.student_id = ? ORDER BY sem.start_date
                 """, (rs, row) -> new SemesterSummary(rs.getString("code"), rs.getString("name"),
                 rs.getInt("total_credits_enrolled"), rs.getInt("total_credits_earned"),
-                rs.getBigDecimal("semester_gpa"), rs.getBigDecimal("cumulative_gpa"),
+                rs.getInt("credits_in_progress"), rs.getBigDecimal("semester_gpa"), rs.getBigDecimal("cumulative_gpa"),
                 rs.getString("academic_standing")), studentId.toString());
         return new Progress(required == null ? 0 : required,
                 p.totalCreditsEarned() == null ? 0 : p.totalCreditsEarned(),

@@ -117,6 +117,11 @@ public class AppointmentService {
         return availability.getAvailableSlots(date, requestedAdvisorId, studentId);
     }
 
+    /** Free slots of a day by advisor id; advisors without any are left out. */
+    public Map<String, List<AvailableSlotDto>> getAvailableSlotsByAdvisor(LocalDate date) {
+        return availability.freeSlotsByAdvisor(date, null);
+    }
+
     @Transactional
     public BookedAppointmentDto bookAppointment(UUID studentId, BookAppointmentDto input) {
         return booking.bookAppointment(studentId, input);

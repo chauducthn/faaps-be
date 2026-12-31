@@ -451,4 +451,112 @@ class GeminiGatewayTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void openRouterWebSearchSendsWebPluginAndExtractsUrlCitations() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String[] sentBody = new String[1];
+        server.createContext("/chat", exchange -> {
+            sentBody[0] = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            byte[] body = """
+                    {"choices":[{"message":{"role":"assistant","content":"Check official Flutter docs.",
+                      "annotations":[
+                        {"type":"url_citation","url_citation":{"url":"https://docs.flutter.dev/get-started","title":"Flutter Get Started"}},
+                        {"type":"url_citation","url_citation":{"url":"https://docs.flutter.dev/get-started","title":"Duplicate"}},
+                        {"type":"url_citation","url_citation":{"url":"javascript:alert(1)","title":"Unsafe"}},
+                        {"type":"url_citation","url_citation":{"url":"https://www.geeksforgeeks.org/flutter-tutorial/","title":""}}
+                      ]}}],
+                     "citations":["https://dart.dev/guides"],
+                     "usage":{"prompt_tokens":15,"completion_tokens":8}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI chat = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            var gateway = new GeminiGateway("", "or-key", new ObjectMapper(), HttpClient.newHttpClient(), chat, chat);
+            var req = new GeminiGateway.Request("OPENROUTER", "google/gemini-2.5-flash", null, "sys",
+                    java.util.List.of(), "nguồn học MMA301", null, null, 30, true);
+            var reply = gateway.generate(req);
+            assertFalse(reply.fallback(), reply.errorMessage());
+            assertTrue(sentBody[0].contains("\"plugins\"") && sentBody[0].contains("\"id\":\"web\""), sentBody[0]);
+            assertEquals(3, reply.web().pages().size(), reply.web().pages().toString());
+            assertEquals("Flutter Get Started", reply.web().pages().get(0).title());
+            assertEquals("https://docs.flutter.dev/get-started", reply.web().pages().get(0).url());
+            assertEquals("geeksforgeeks.org", reply.web().pages().get(1).title());
+            assertEquals("dart.dev", reply.web().pages().get(2).title());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openRouterWebSearchRetriesPlainCallWhenPluginRefused() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.List<String> bodies = new java.util.ArrayList<>();
+        server.createContext("/chat", exchange -> {
+            String reqBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(reqBody);
+            boolean hasPlugin = reqBody.contains("\"plugins\"");
+            int status = hasPlugin ? 402 : 200;
+            byte[] body = (hasPlugin
+                    ? "{\"error\":{\"message\":\"Insufficient credits for web search plugin\"}}"
+                    : "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Plain answer without search.\"}}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI chat = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            var gateway = new GeminiGateway("", "or-key", new ObjectMapper(), HttpClient.newHttpClient(), chat, chat);
+            var req = new GeminiGateway.Request("OPENROUTER", "google/gemini-2.5-flash", null, "sys",
+                    java.util.List.of(), "nguồn học CSD201", null, null, 30, true);
+            var reply = gateway.generate(req);
+            assertFalse(reply.fallback(), reply.errorMessage());
+            assertEquals("Plain answer without search.", reply.text());
+            assertEquals(2, bodies.size());
+            assertTrue(bodies.get(0).contains("\"plugins\""), bodies.get(0));
+            assertFalse(bodies.get(1).contains("\"plugins\""), bodies.get(1));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void openRouterIsCalledAgainWhenTheConnectionBreaksBeforeAnyReply() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/chat", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            if (calls.incrementAndGet() % 2 == 1) {
+                exchange.close(); // the connection drops with nothing sent back
+                return;
+            }
+            byte[] body = ("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            URI chat = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/chat");
+            var gateway = new GeminiGateway("", "or-key", new ObjectMapper(), HttpClient.newHttpClient(), chat, chat);
+            var req = new GeminiGateway.Request("OPENROUTER", "m", null, "sys", java.util.List.of(), "q", null, null, 30);
+            var pieces = new java.util.ArrayList<String>();
+
+            var reply = gateway.generateStream(req, pieces::add);
+
+            assertFalse(reply.fallback(), reply.errorMessage());
+            assertEquals("Hello", reply.text());
+            assertEquals(java.util.List.of("Hello"), pieces);
+            assertEquals(2, calls.get());
+        } finally {
+            server.stop(0);
+        }
+    }
 }

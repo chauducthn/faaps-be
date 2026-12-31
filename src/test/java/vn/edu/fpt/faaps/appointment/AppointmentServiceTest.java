@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.sql.Timestamp;
 import java.time.LocalDate;
@@ -52,7 +53,9 @@ class AppointmentServiceTest {
                     day_of_week VARCHAR(20),
                     start_time TIME,
                     end_time TIME,
-                    is_active BOOLEAN
+                    is_active BOOLEAN,
+                    effective_from DATE,
+                    effective_to DATE
                 )
                 """);
         jdbc.execute("""
@@ -108,6 +111,56 @@ class AppointmentServiceTest {
     }
 
     @Test
+    void hoursOutsideTheOfficeDayAreRefusedAndNothingIsLost() {
+        appointmentService.configureAdvisorAvailability(advisorId,
+                new ConfigureAvailabilityDto(List.of(new AvailabilitySlotDto(1, "09:00", "20:00"))));
+        String yesterday = LocalDate.now().minusDays(1).toString();
+        for (AvailabilitySlotDto bad : List.of(new AvailabilitySlotDto(1, "00:00", "11:00"),
+                new AvailabilitySlotDto(1, "06:59", "11:00"), new AvailabilitySlotDto(1, "09:00", "20:01"),
+                new AvailabilitySlotDto(1, "09:00", "09:20"), new AvailabilitySlotDto(1, "9h", "11:00"),
+                new AvailabilitySlotDto(1, "09:00", "11:00", yesterday))) {
+            assertThrows(IllegalArgumentException.class, () -> appointmentService.configureAdvisorAvailability(
+                    advisorId, new ConfigureAvailabilityDto(List.of(bad))), bad.toString());
+        }
+        assertEquals(1, appointmentService.getAdvisorAvailability(advisorId).size());
+    }
+
+    @Test
+    void hoursForOneDateOpenOnlyThatDateAndJoinTheWeeklyOnes() {
+        LocalDate day = LocalDate.now().plusDays(5);
+        int weekday = day.getDayOfWeek().getValue();
+        appointmentService.configureAdvisorAvailability(advisorId, new ConfigureAvailabilityDto(List.of(
+                new AvailabilitySlotDto(weekday, "09:00", "11:00"),
+                new AvailabilitySlotDto(1, "10:00", "12:00", day.toString()))));
+
+        java.util.function.Function<LocalDate, List<String>> starts = d -> appointmentService
+                .getAvailableSlots(d, advisorId, studentId).stream().map(s -> s.startTime().substring(11, 16)).toList();
+        assertEquals(List.of("09:00", "09:30", "10:00", "10:30", "11:00", "11:30"), starts.apply(day));
+        assertEquals(List.of("09:00", "09:30", "10:00", "10:30"), starts.apply(day.plusWeeks(1)));
+
+        var saved = appointmentService.getAdvisorAvailability(advisorId);
+        org.junit.jupiter.api.Assertions.assertTrue(saved.contains(new AvailabilitySlotDto(weekday, "10:00", "12:00", day.toString())), saved.toString());
+        // A booking across the point where the two meet is inside the day's hours.
+        assertNotNull(appointmentService.bookAppointment(studentId, new BookAppointmentDto(advisorId,
+                day + "T10:30:00", day + "T11:30:00", "Joined hours", null, "CHAT", null)).id());
+    }
+
+    /** Adding 30 minutes to 23:30 wraps to 00:00, which used to restart the day and never end. */
+    @Test
+    void aWindowThatEndsNearMidnightStillEnds() {
+        LocalDate day = LocalDate.now().plusDays(3);
+        // Straight into the table: the editor no longer accepts such hours, but older rows may hold them.
+        jdbc.update("INSERT INTO advisor_availability VALUES (?, ?, ?, '22:30', '23:45', TRUE, NULL, NULL)",
+                UUID.randomUUID().toString(), advisorId.toString(), day.getDayOfWeek().name());
+
+        List<AvailableSlotDto> slots = assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> appointmentService.getAvailableSlots(day, advisorId, studentId));
+
+        assertEquals(List.of(day + "T22:30:00", day + "T23:00:00"),
+                slots.stream().map(AvailableSlotDto::startTime).toList());
+    }
+
+    @Test
     void testGetAvailableSlotsAndBookAppointment() {
         // Setup Monday availability
         LocalDate nextMonday = LocalDate.now().plusWeeks(1);
@@ -133,6 +186,11 @@ class AppointmentServiceTest {
         List<AvailableSlotDto> remainingSlots = appointmentService.getAvailableSlots(nextMonday, advisorId, studentId);
         assertEquals(3, remainingSlots.size());
         assertFalse(remainingSlots.stream().anyMatch(s -> s.startTime().equals(chosenSlot)));
+
+        // The list for all advisors agrees, and leaves out an advisor with nothing free
+        assertEquals(java.util.Map.of(advisorId.toString(), remainingSlots),
+                appointmentService.getAvailableSlotsByAdvisor(nextMonday));
+        assertEquals(java.util.Map.of(), appointmentService.getAvailableSlotsByAdvisor(nextMonday.plusDays(1)));
 
         // Advisor accepts appointment
         UpdateAppointmentStatusDto acceptInput = new UpdateAppointmentStatusDto("ACCEPTED", null);

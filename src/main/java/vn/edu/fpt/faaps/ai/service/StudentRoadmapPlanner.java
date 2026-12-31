@@ -25,6 +25,7 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.RoadmapSemesterDto;
  *       (rows in the same prerequisite group are alternatives, different groups are all required);</li>
  *   <li>spreads the remaining credits over the terms left until the target graduation term, never above the
  *       credit limit;</li>
+ *   <li>when that misses the target, starts the longest prerequisite chain first and fills the terms;</li>
  *   <li>gives OJT a term of its own, as FPT University does;</li>
  *   <li>labels every term with a real code (SP, SU, FA) and suggests a study method per course and per term.</li>
  * </ul>
@@ -83,6 +84,13 @@ final class StudentRoadmapPlanner {
     record PlannerResult(List<RoadmapSemesterDto> semesters, RoadmapGoalCheckDto goalCheck,
             List<String> warnings, List<String> studyMethods) {}
 
+    /** The last term of the shortest valid plan at the given credit limit; null when nothing is left to plan. */
+    static String earliestGraduationTerm(List<PlannerCourse> courses, Set<String> satisfied, String startTerm,
+            int maxCreditsPerTerm) {
+        return plan(new PlannerInput(courses, satisfied, startTerm, null, maxCreditsPerTerm, null, null, null, 0))
+                .goalCheck().projectedGraduationTerm();
+    }
+
     static PlannerResult plan(PlannerInput input) {
         List<String> warnings = new ArrayList<>();
         List<PlannerCourse> open = new ArrayList<>(input.courses());
@@ -98,34 +106,9 @@ final class StudentRoadmapPlanner {
         int load = recommendedLoad(remainingCredits, termsUntilTarget, maxCredits);
 
         Map<String, Integer> unlocks = unlockCounts(open);
-        Set<String> planIds = new HashSet<>();
-        open.forEach(course -> planIds.add(course.id()));
-        open.sort(priorityOrder(unlocks));
-
-        Map<String, Integer> plannedTerm = new HashMap<>();
-        List<List<PlannerCourse>> terms = new ArrayList<>();
-        Set<String> forced = new LinkedHashSet<>();
-        while (!open.isEmpty() && terms.size() < MAX_TERMS) {
-            int termIndex = terms.size();
-            // Re-balance every term so a light term (blocked by prerequisites) is caught up later.
-            int openCredits = open.stream().mapToInt(PlannerCourse::credits).sum();
-            int termLoad = termsUntilTarget == null ? load
-                    : recommendedLoad(openCredits, termsUntilTarget - termIndex, maxCredits);
-            List<PlannerCourse> picked = pickTerm(open, termIndex, termLoad, maxCredits, input.satisfiedCourseIds(),
-                    planIds, plannedTerm);
-            if (picked.isEmpty()) {
-                // Nothing is unlocked: the prerequisites can never be met inside this plan. Schedule the first open
-                // course anyway so the plan finishes, and tell the student.
-                PlannerCourse first = open.get(0);
-                picked = List.of(first);
-                forced.add(first.code());
-            }
-            for (PlannerCourse course : picked) {
-                plannedTerm.put(course.id(), termIndex);
-                open.remove(course);
-            }
-            terms.add(picked);
-        }
+        Arrangement best = bestArrangement(open, unlocks, input.satisfiedCourseIds(), termsUntilTarget, maxCredits);
+        List<List<PlannerCourse>> terms = best.terms();
+        Set<String> forced = best.forced();
         if (!forced.isEmpty()) {
             warnings.add("Prerequisites for " + String.join(", ", forced)
                     + " are not met by any passed or planned course. Check them with your advisor.");
@@ -144,9 +127,9 @@ final class StudentRoadmapPlanner {
             Integer distance = termDistance(projected, input.targetGraduationTerm());
             onTrack = distance != null && distance >= 1;
             if (!onTrack) {
-                warnings.add("At up to " + maxCredits + " credits per term you would graduate in " + projected
-                        + ", later than your target " + input.targetGraduationTerm()
-                        + ". Consider a summer term or ask your advisor about the credit limit.");
+                warnings.add("At up to " + maxCredits + " credits per term, " + projected + " is the earliest you can "
+                        + "graduate because of prerequisites and the OJT term: later than your target "
+                        + input.targetGraduationTerm() + ". Choose " + projected + " or later in your goals.");
             }
         }
 
@@ -169,24 +152,142 @@ final class StudentRoadmapPlanner {
         return new PlannerResult(semesters, check, warnings, studyMethods(input, retakes, required));
     }
 
+    /** One way to spread the courses over terms; {@code forced} lists courses placed without their prerequisites. */
+    private record Arrangement(List<List<PlannerCourse>> terms, Set<String> forced) {}
+
+    /**
+     * Tries the gentlest plan first (curriculum order, credits spread evenly) and only trades comfort for speed
+     * when it is needed: longest prerequisite chain first, then full terms. The first plan that meets the target
+     * wins; without a target, or when none meets it, the shortest one does.
+     */
+    private static Arrangement bestArrangement(List<PlannerCourse> open, Map<String, Integer> unlocks,
+            Set<String> satisfied, Integer termsUntilTarget, int maxCredits) {
+        Map<String, Integer> chains = chainLengths(open, satisfied);
+        List<Integer> targets = new ArrayList<>();
+        if (termsUntilTarget != null && termsUntilTarget >= 1) {
+            targets.add(termsUntilTarget);
+        }
+        targets.add(null);
+        Arrangement best = null;
+        for (Integer spreadOver : targets) {
+            for (boolean chainFirst : new boolean[] {false, true}) {
+                Arrangement next = arrange(open, unlocks, chains, chainFirst, satisfied, spreadOver, maxCredits);
+                if (next.forced().isEmpty() && termsUntilTarget != null && next.terms().size() <= termsUntilTarget) {
+                    return next;
+                }
+                if (best == null || next.forced().size() < best.forced().size()
+                        || (next.forced().size() == best.forced().size()
+                                && next.terms().size() < best.terms().size())) {
+                    best = next;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static Arrangement arrange(List<PlannerCourse> courses, Map<String, Integer> unlocks,
+            Map<String, Integer> chains, boolean chainFirst, Set<String> satisfied, Integer spreadOver,
+            int maxCredits) {
+        List<PlannerCourse> open = new ArrayList<>(courses);
+        Set<String> planIds = new HashSet<>();
+        open.forEach(course -> planIds.add(course.id()));
+        open.sort(chainFirst ? chainOrder(chains, unlocks) : priorityOrder(unlocks));
+        Map<String, Integer> plannedTerm = new HashMap<>();
+        List<List<PlannerCourse>> terms = new ArrayList<>();
+        Set<String> forced = new LinkedHashSet<>();
+        while (!open.isEmpty() && terms.size() < MAX_TERMS) {
+            int termIndex = terms.size();
+            // Re-balance every term so a light term (blocked by prerequisites) is caught up later.
+            int openCredits = open.stream().mapToInt(PlannerCourse::credits).sum();
+            int termLoad = spreadOver == null ? maxCredits
+                    : recommendedLoad(openCredits, spreadOver - termIndex, maxCredits);
+            List<PlannerCourse> picked = pickTerm(open, termIndex, termLoad, maxCredits, satisfied, planIds,
+                    plannedTerm, chainFirst);
+            if (picked.isEmpty()) {
+                // Nothing is unlocked: the prerequisites can never be met inside this plan. Schedule the first open
+                // course anyway so the plan finishes, and tell the student.
+                PlannerCourse first = open.get(0);
+                picked = List.of(first);
+                forced.add(first.code());
+            }
+            for (PlannerCourse course : picked) {
+                plannedTerm.put(course.id(), termIndex);
+                open.remove(course);
+            }
+            terms.add(picked);
+        }
+        return new Arrangement(terms, forced);
+    }
+
+    /** Number of terms the longest prerequisite chain starting at each course still needs, the course included. */
+    private static Map<String, Integer> chainLengths(List<PlannerCourse> courses, Set<String> satisfied) {
+        Map<String, List<String>> dependents = new HashMap<>();
+        for (PlannerCourse course : courses) {
+            for (List<String> group : course.prerequisiteGroups()) {
+                if (group.stream().noneMatch(satisfied::contains)) {
+                    group.forEach(p -> dependents.computeIfAbsent(p, k -> new ArrayList<>()).add(course.id()));
+                }
+            }
+        }
+        Map<String, Integer> lengths = new HashMap<>();
+        for (PlannerCourse course : courses) {
+            chainLength(course.id(), dependents, lengths, new HashSet<>());
+        }
+        return lengths;
+    }
+
+    private static int chainLength(String id, Map<String, List<String>> dependents, Map<String, Integer> lengths,
+            Set<String> path) {
+        Integer known = lengths.get(id);
+        if (known != null) {
+            return known;
+        }
+        if (!path.add(id)) {
+            return 0; // A prerequisite loop in the data: stop here.
+        }
+        int longest = 0;
+        for (String next : dependents.getOrDefault(id, List.of())) {
+            longest = Math.max(longest, chainLength(next, dependents, lengths, path));
+        }
+        path.remove(id);
+        lengths.put(id, longest + 1);
+        return longest + 1;
+    }
+
+    /** OJT goes in its curriculum place: once no course of an earlier semester is left. */
+    private static boolean ojtIsDue(PlannerCourse ojt, List<PlannerCourse> open) {
+        return open.stream().noneMatch(c -> !isOjt(c) && c.curriculumSemester() < ojt.curriculumSemester());
+    }
+
     private static List<PlannerCourse> pickTerm(List<PlannerCourse> open, int termIndex, int load, int maxCredits,
-            Set<String> satisfied, Set<String> planIds, Map<String, Integer> plannedTerm) {
+            Set<String> satisfied, Set<String> planIds, Map<String, Integer> plannedTerm, boolean chainFirst) {
         int earliestOpen = open.stream().mapToInt(PlannerCourse::curriculumSemester).min().orElse(0);
         List<PlannerCourse> picked = new ArrayList<>();
         int[] credits = {0};
+        if (chainFirst) {
+            for (PlannerCourse course : open) {
+                if (isOjt(course) && ojtIsDue(course, open)
+                        && prerequisitesMet(course, termIndex, satisfied, planIds, plannedTerm)) {
+                    return List.of(course);
+                }
+            }
+        }
+        PlannerCourse ojt = null;
         // First pass keeps the curriculum order (a short look-ahead); the second fills the spare credits.
         for (int pass = 0; pass < 2; pass++) {
             for (PlannerCourse course : open) {
                 if (picked.contains(course) || !prerequisitesMet(course, termIndex, satisfied, planIds, plannedTerm)) {
                     continue;
                 }
-                if (pass == 0 && !course.retake() && course.curriculumSemester() > earliestOpen + LOOKAHEAD) {
+                if (pass == 0 && !chainFirst && !course.retake()
+                        && course.curriculumSemester() > earliestOpen + LOOKAHEAD) {
                     continue;
                 }
                 if (isOjt(course)) {
-                    if (picked.isEmpty()) {
+                    if (picked.isEmpty() && !chainFirst) {
                         return List.of(course);
                     }
+                    ojt = course;
                     continue;
                 }
                 if (!picked.isEmpty()
@@ -196,6 +297,9 @@ final class StudentRoadmapPlanner {
                 picked.add(course);
                 credits[0] += course.credits();
             }
+        }
+        if (picked.isEmpty() && ojt != null) {
+            return List.of(ojt);
         }
         return picked;
     }
@@ -229,6 +333,12 @@ final class StudentRoadmapPlanner {
                 .thenComparing(c -> c.mandatory() ? 0 : 1)
                 .thenComparing(c -> -unlocks.getOrDefault(c.id(), 0))
                 .thenComparing(PlannerCourse::code, Comparator.nullsLast(String::compareTo));
+    }
+
+    /** The course that starts the longest prerequisite chain first, so the chain does not delay graduation. */
+    private static Comparator<PlannerCourse> chainOrder(Map<String, Integer> chains, Map<String, Integer> unlocks) {
+        return Comparator.comparing((PlannerCourse c) -> -chains.getOrDefault(c.id(), 1))
+                .thenComparing(priorityOrder(unlocks));
     }
 
     private static Map<String, Integer> unlockCounts(List<PlannerCourse> courses) {
@@ -430,7 +540,7 @@ final class StudentRoadmapPlanner {
         return (month <= 4 ? "SP" : month <= 8 ? "SU" : "FA") + year;
     }
 
-    private static String termTitle(String term) {
+    static String termTitle(String term) {
         String normalized = normalizeTerm(term);
         if (normalized == null) {
             return term;

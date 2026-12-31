@@ -5,13 +5,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 final class StudentPlanPrerequisiteValidator {
     private final JdbcTemplate jdbc;
+    /** (student, course): is it an elective the student chose? */
+    private final BiPredicate<UUID, UUID> chosenElective;
 
-    StudentPlanPrerequisiteValidator(JdbcTemplate jdbc) {
+    StudentPlanPrerequisiteValidator(JdbcTemplate jdbc, BiPredicate<UUID, UUID> chosenElective) {
         this.jdbc = jdbc;
+        this.chosenElective = chosenElective;
     }
 
     void validateCourseIdsList(List<UUID> courseIds) {
@@ -22,12 +26,12 @@ final class StudentPlanPrerequisiteValidator {
         }
     }
 
-    void validateCurriculumMembership(String curriculumId, List<UUID> courseIds) {
+    void validateCurriculumMembership(UUID studentId, String curriculumId, List<UUID> courseIds) {
         for (UUID courseId : courseIds) {
             Integer belongs = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM curriculum_courses WHERE curriculum_version_id = ? AND course_id = ?
                     """, Integer.class, curriculumId, courseId.toString());
-            if (belongs == null || belongs == 0) {
+            if ((belongs == null || belongs == 0) && !chosenElective.test(studentId, courseId)) {
                 throw new IllegalArgumentException(
                         "Course is outside your curriculum: " + courseCodeOrId(courseId.toString()));
             }

@@ -29,7 +29,7 @@ public class StudentPlanService {
             AdminNotificationPublisher notifications) {
         this.jdbc = jdbc;
         this.courseLearningPlans = courseLearningPlans;
-        this.prerequisiteValidator = new StudentPlanPrerequisiteValidator(jdbc);
+        this.prerequisiteValidator = new StudentPlanPrerequisiteValidator(jdbc, new StudentElectives(jdbc)::contains);
         this.submissionHelper = new StudyPlanSubmissionHelper(jdbc, notifications);
     }
 
@@ -105,7 +105,7 @@ public class StudentPlanService {
             throw new IllegalArgumentException("Invalid plan type");
         }
         String currId = curriculumId(studentId);
-        if (strictCurriculum) prerequisiteValidator.validateCurriculumMembership(currId, courseIds);
+        if (strictCurriculum) prerequisiteValidator.validateCurriculumMembership(studentId, currId, courseIds);
         else prerequisiteValidator.validateCoursesExist(courseIds);
         return insertPlanVersion(studentId, semesterId, type, courseIds);
     }
@@ -181,8 +181,8 @@ public class StudentPlanService {
 
     private String curriculumId(UUID studentId) {
         return jdbc.query("SELECT curriculum_version_id FROM students WHERE user_id = ?",
-                (rs, row) -> rs.getString(1), studentId.toString()).stream().findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Academic profile not assigned"));
+                (rs, row) -> rs.getString(1), studentId.toString()).stream().filter(java.util.Objects::nonNull).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Choose your curriculum first."));
     }
 
     private void lockStudent(UUID studentId) {

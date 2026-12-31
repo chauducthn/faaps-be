@@ -21,8 +21,8 @@ import vn.edu.fpt.faaps.ai.dto.StudentAiDtos.StudyRoadmapDto;
  * Makes the roadmap the student follows shape their curriculum plan (Curriculum Courses and the Study Journey
  * terms), so the two never tell different stories.
  *
- * <p>The plan is stored as course placements: the Draft (semester 99) is the next term after the latest term in
- * the transcript, and the terms after it are curriculum semesters {@code current + 1, + 2 ...} (the "Plan Sem"
+ * <p>The plan is stored as course placements: the Draft (semester 99) is the next term the student can
+ * register for (after the latest term in the transcript, never one that is already over), and the terms after it are curriculum semesters {@code current + 1, + 2 ...} (the "Plan Sem"
  * tabs). Each planned term of the roadmap is written to the matching place; the courses it schedules lose any
  * older placement (a course "removed from the Draft" would otherwise stay in the Course Pool). Passed courses and
  * courses being studied are never touched, and nothing outside the roadmap's planned terms changes.
@@ -41,18 +41,25 @@ final class RoadmapPlacementSync {
     /** The student's curriculum as the portal shows it (combo and electives resolved); null = stored curriculum. */
     private final Function<UUID, List<PlanCourse>> curriculum;
 
+    private final java.util.function.Supplier<java.time.LocalDate> today;
+
     RoadmapPlacementSync(JdbcTemplate jdbc, Function<UUID, List<PlanCourse>> curriculum) {
+        this(jdbc, curriculum, java.time.LocalDate::now);
+    }
+
+    RoadmapPlacementSync(JdbcTemplate jdbc, Function<UUID, List<PlanCourse>> curriculum,
+            java.util.function.Supplier<java.time.LocalDate> today) {
         this.jdbc = jdbc;
         this.curriculum = curriculum;
+        this.today = today;
     }
 
     /** What applying {@code roadmap} would write, without writing it. */
     List<Placement> plan(UUID studentId, StudyRoadmapDto roadmap) {
         if (roadmap == null || roadmap.semesters() == null || roadmap.semesters().isEmpty()) return List.of();
-        String draftTerm = nextTermAfterTranscript(studentId);
-        if (draftTerm == null) {
-            draftTerm = StudentRoadmapArranger.startTerm(roadmap);
-        }
+        // The planner's own first term. A transcript that is a term or more behind used to put the Draft on a term
+        // already over, so the roadmap skipped it and the Draft stayed empty.
+        String draftTerm = StudentRoadmapService.startTerm(latestTranscriptTerm(studentId), today.get());
         int currentSem = effectiveCurrentSemester(studentId);
         Set<String> open = openCourseCodes(studentId);
         List<Placement> out = new ArrayList<>();
@@ -94,15 +101,13 @@ final class RoadmapPlacementSync {
         return placements;
     }
 
-    /** The term after the latest term in the transcript: the term the Draft plans. */
-    private String nextTermAfterTranscript(UUID studentId) {
+    private String latestTranscriptTerm(UUID studentId) {
         List<String> codes = jdbc.query("""
                 SELECT s.code FROM student_course_records r JOIN semesters s ON s.id = r.semester_id
                 WHERE r.student_id = ? ORDER BY s.start_date DESC LIMIT 1
                 """, (rs, n) -> rs.getString(1), studentId.toString());
         if (codes.isEmpty()) return null;
-        String latest = StudentRoadmapPlanner.normalizeTerm(codes.get(0));
-        return latest == null ? null : StudentRoadmapArranger.termAt(latest, 1);
+        return StudentRoadmapPlanner.normalizeTerm(codes.get(0));
     }
 
     /**

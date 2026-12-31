@@ -5,6 +5,7 @@ import vn.edu.fpt.faaps.appointment.service.AppointmentService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -37,6 +38,13 @@ public class AppointmentSlotsController {
             @RequestParam(required = false) UUID advisorId,
             @AuthenticationPrincipal AuthSession session) {
         return appointmentService.getAvailableSlots(date, advisorId, session != null ? session.id() : null);
+    }
+
+    /** Every advisor's free slots on a day in one call, so a student can find who is free. */
+    @GetMapping("/available-slots/by-advisor")
+    public Map<String, List<AvailableSlotDto>> getAvailableSlotsByAdvisor(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return appointmentService.getAvailableSlotsByAdvisor(date);
     }
 
     @PutMapping("/{id}/cancel")
